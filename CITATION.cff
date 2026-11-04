@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+title: "OAR: OpenAlex Reporting"
+message: If you use OAR, please cite it using the metadata below.
+type: software
+authors:
+  - family-names: Bernard
+    given-names: Gael
+    affiliation: EPFL
+    email: gael.bernard@epfl.ch
+license: MIT
+version: 0.1.0
+repository-code: "https://github.com/epfl-p-data/OpenAlexReporting"

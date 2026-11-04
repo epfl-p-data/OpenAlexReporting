@@ -1,0 +1,41 @@
+﻿Indicator;Description;Calculation;Comment;Link
+Number of publications;;;;
+Times cited;;;;
+Times cited without self-citations;;;;
+Cited by who;Which institutions or regions are citing the publications;;;
+Cited what year;For each document, what year did they receive their citations;;;
+Self citations;;;;
+;;;;
+;;;;
+Citation impact;Average citations per publication;;Less used than CNCI because of differences between research areas;https://incites.zendesk.com/hc/en-gb/articles/24647918076177-Citation-Impact
+Category normalised citation impact;Citations per publication compared to expected number of citations in the same research area and year;;Used often. Vulnerable to outliers;https://incites.zendesk.com/hc/en-gb/articles/25087312115601-Category-Normalized-Citation-Impact-CNCI
+% documents cited;Percent of publications with at least 1 publication;;;
+% of documents in top10% (PPTop10);;;;https://incites.zendesk.com/hc/en-gb/articles/22667533830801-Documents-in-the-Top-1-and-Top-10
+# of documents in top10% (PTop10);Papers in the top 10% most cited within the same field of research and year, and document type;;;
+% of documents in top 1% (PPTop1);;;;
+# of documents in top 1% (PTop1);Papers in the top 1% most cited within the same field of research, year and document type;;;
+h-index;;;;https://incites.zendesk.com/hc/en-gb/articles/25087152101521-H-Index
+hot papers;Papers in the top 0.1% most cited within the same field of research and year;;;
+impact relative to the world;Citation impact compared to the world baseline;;;https://incites.zendesk.com/hc/en-gb/articles/25087345530513-Impact-Relative-to-World
+Average percentile;Average (mean) of the percentiles for all publications;;;
+;;;;
+Co-authors;;;;
+Number of co-authors per institution;;;;
+International collaborations;Publications with authors from organisations in at least 2 different countries;;;
+Industry collaborations;Publications with authors from organisations that are classified as industry;;;
+Domestic collaborations;Publications with authors from at least 2 organisations in the same country;;;
+Organisational only collaborations;Publications with authors from only 1 institution;;;
+;;;;
+;;;;
+Open access;;;;
+Gold access;Number of publications that are identified as Gold Open Access type;;;
+Green access;Number of publications that are identified as Green Submitted Open Access type;;;
+Free-to-read access;Number of publications that are identified as Free to Read Open Access type;;;
+Non-open access documents;Number of non open access publications that are identified as not publicly available in open access type;;;
+;;;;
+Journal impact factors;;;Journal impact factors are avoided, in accordance with the DORA agreement signed by EPFL;
+;;;;
+;;;;
+Global baseline;Indicators calculated for the entire world;;;https://incites.zendesk.com/hc/en-gb/articles/25088654670097-Baselines
+Country/regional baseline;Indicators calculated for all publications from a particular country;;;
+Baseline for pinned items;Indicators calculated for all publications from a selected group of institutions, research areas, etc.;;;

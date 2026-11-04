@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openalex-reporting"
+version = "0.1.0"
+description = "A bibliometric data warehouse for any set of OpenAlex works"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Gael Bernard", email = "gael.bernard@epfl.ch" }]
+keywords = ["bibliometrics", "OpenAlex", "DuckDB", "reporting"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Information Analysis",
+]
+dependencies = [
+    "duckdb>=2.0",
+    "pandas>=2.0",
+    "requests>=2.31",
+]
+
+[project.urls]
+Homepage = "https://github.com/epfl-p-data/OpenAlexReporting"
+Repository = "https://github.com/epfl-p-data/OpenAlexReporting"
+Issues = "https://github.com/epfl-p-data/OpenAlexReporting/issues"
+
+[project.optional-dependencies]
+# oar.build reads an installed OAM dataset, with its citation links (OAM 0.5).
+# Querying a built database does not need OAM.
+build = ["openalex-metrics>=0.5"]
+test = ["pytest>=8"]
+
+[tool.setuptools]
+packages = ["oar"]
+
+[tool.setuptools.package-data]
+oar = ["sql/*.sql", "doc_template.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
