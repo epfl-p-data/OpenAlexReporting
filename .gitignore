@@ -3,7 +3,7 @@
 
 # Everything a build or a download produces. Never versioned.
 # Point OAR_DATA_DIR elsewhere to keep it on another disk.
-data/
+output/
 
 # Python
 __pycache__/

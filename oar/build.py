@@ -16,8 +16,6 @@ import duckdb
 import pandas as pd
 
 from . import config, fetch, flatten
-from .indicators import install_macros
-from .ids import numeric_id
 from .oamdata import edges_installed, parquet_glob, resolve_ids, snapshot_info
 
 _DIMS = ("dim_topics", "dim_institutions", "dim_sources", "dim_funders")
@@ -66,11 +64,12 @@ def build(name=None, world="ids", details=True, refresh=False, **selection):
     ``author=``, ``orcid=``, ``country=``, ``funder=``, ``source=``, ``doi=``,
     ``year=`` and the rest, combined with AND.
 
-    world     "ids" copies the world id tables a baseline needs, about 8 GB.
+    world     "ids" copies the world id tables a comparison needs, about 8 GB.
               "all" also copies authors, DOIs and ORCIDs, so a researcher can
-              be a peer. None keeps only this selection, and baselines are off.
-    details   fetch titles, authors and affiliations from the API. False builds
-              the indicators from OAM alone.
+              be a peer. None keeps only this selection, so a comparison sees
+              only it.
+    details   fetch titles, authors and affiliations from the API. False leaves
+              those out and builds from OAM alone.
     refresh   ignore the cache and an existing database and build again.
     """
     if world not in ("ids", "all", None):
@@ -81,7 +80,6 @@ def build(name=None, world="ids", details=True, refresh=False, **selection):
     dest = config.DATA_DIR / _filename(name, selection, info["snapshot"])
     if dest.is_file() and not refresh and _same(dest, selection, info, world, details):
         print(f"already built: {dest}")
-        config.remember(dest)
         from .doc import write_doc
         write_doc(dest)
         return dest
@@ -93,73 +91,16 @@ def build(name=None, world="ids", details=True, refresh=False, **selection):
         raise RuntimeError("the selection matches no works in the OAM snapshot")
 
     stats = {"requests": 0, "fetched": 0, "cached": 0, "missing": 0, "refetched": 0}
-    lineage = []
     if details:
         stats = fetch.fetch_works(ids, refresh=refresh)
-    institutions = _many(selection.get("institution"))
-    if institutions:
-        try:
-            lineage = fetch.fetch_lineage(institutions, refresh=refresh)
-        except fetch.OpenAlexError as exc:
-            print(f"warning: sub-units were not fetched ({exc}). "
-                  f"They will be counted as separate institutions.")
-            lineage = [
-                (numeric_id(item, letter="I"), numeric_id(item, letter="I"))
-                for item in institutions
-            ]
-        print(f"institution lineage: {len(lineage):,} ids")
 
     started = time.time()
-    path = _assemble(
-        dest, ids, info, selection, name, world, details, stats, lineage,
-    )
-    config.remember(path)
+    path = _assemble(dest, ids, info, selection, name, world, details, stats)
     _report(path, info["snapshot"])
     print(f"built in {time.time() - started:,.0f}s: {path}")
     from .doc import write_doc
     write_doc(path)
     return path
-
-
-def status(path=None):
-    """Print the data directory, the databases in it, and what the current one holds."""
-    print(f"data: {config.DATA_DIR}")
-    databases = sorted(p for p in config.DATA_DIR.glob("*.duckdb") if p.is_file())
-    if not databases:
-        print("database: none")
-        return
-    try:
-        current = Path(path) if path else config.current_db()
-    except RuntimeError:
-        current = None
-    for database in databases:
-        mark = ""
-        if current is not None and database.resolve() == current.resolve():
-            mark = " (current)"
-        print(f"database: {database}{mark}")
-    if current is None or not current.is_file():
-        return
-    con = duckdb.connect(str(current), read_only=True)
-    info = con.execute("SELECT * FROM build_info").fetchone()
-    columns = [row[0] for row in con.execute("DESCRIBE build_info").fetchall()]
-    described = dict(zip(columns, info))
-    print(f"snapshot: {described['snapshot']}")
-    print(f"selection: {described['selection']}")
-    print(f"world: {described['world']}   details: {described['details']}")
-    analysis = "every citation up to the snapshot"
-    if described["citation_window"] not in (None, "None"):
-        analysis = f"citation window {described['citation_window']}"
-    if described["exclude_self_citations"]:
-        analysis += ", self-citations excluded"
-    else:
-        analysis += ", self-citations included"
-    print(f"analysis: {analysis}")
-    n = con.execute("SELECT count(*) FROM entity_works").fetchone()[0]
-    scored = con.execute("""
-        SELECT count(m.ncs) FROM entity_works e
-        LEFT JOIN work_metrics m ON m.work_id = e.work_id
-    """).fetchone()[0]
-    print(f"works: {n:,} resolved, {scored:,} scored")
 
 
 def _warn_if_stale(snapshot, today=None):
@@ -218,16 +159,25 @@ def _canonical(selection):
     return json.dumps(payload, sort_keys=True, default=str)
 
 
+def _oar_version():
+    import oar
+    return oar.__version__
+
+
 def _same(dest, selection, info, world, details):
+    con = None
     try:
         con = duckdb.connect(str(dest), read_only=True)
         row = con.execute("""
             SELECT selection, snapshot, scope_hash, world, details,
-                   citation_window, exclude_self_citations, has_citation_links
+                   citation_window, exclude_self_citations, oar_version
             FROM build_info
         """).fetchone()
     except duckdb.Error:
         return False
+    finally:
+        if con is not None:
+            con.close()
     if row is None:
         return False
     window = info["citation_window"]
@@ -241,11 +191,11 @@ def _same(dest, selection, info, world, details):
         and bool(row[4]) == bool(details)
         and recorded == expected
         and bool(row[6]) == bool(info["exclude_self_citations"])
-        and bool(row[7]) == _links_available()
+        and row[7] == _oar_version()
     )
 
 
-def _assemble(dest, ids, info, selection, name, world, details, stats, lineage):
+def _assemble(dest, ids, info, selection, name, world, details, stats):
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_name(dest.stem + ".partial.duckdb")
     for leftover in (partial, Path(str(partial) + ".wal")):
@@ -267,13 +217,9 @@ def _assemble(dest, ids, info, selection, name, world, details, stats, lineage):
         else:
             _empty_api(con)
         _works(con, details)
-        _entity_children(con)
-        _lineage_table(con, lineage)
         _collab_table(con)
-        _world_year(con, world)
         _citation_links(con, world)
-        _build_info(con, name, selection, info, world, details, stats, True)
-        install_macros(con)
+        _build_info(con, name, selection, info, world, details, stats)
         from .schema import apply_comments
         apply_comments(con)
         con.close()
@@ -506,35 +452,6 @@ def _works(con, details):
     """)
 
 
-def _entity_children(con):
-    con.execute("""
-        CREATE TABLE entity_direct AS
-        SELECT wi.work_id, wi.institution_id
-        FROM work_institutions wi
-        SEMI JOIN entity_works e ON e.work_id = wi.work_id
-        WHERE wi.is_direct
-    """)
-
-
-def _lineage_table(con, lineage):
-    frame = pd.DataFrame(lineage, columns=["institution_id", "root_id"])
-    if frame.empty:
-        frame = pd.DataFrame(
-            {"institution_id": pd.Series(dtype="int64"),
-             "root_id": pd.Series(dtype="int64")}
-        )
-    else:
-        frame["institution_id"] = frame["institution_id"].astype("int64")
-        frame["root_id"] = frame["root_id"].astype("int64")
-    con.register("lineage_df", frame)
-    con.execute("""
-        CREATE TABLE entity_institutions AS
-        SELECT institution_id::BIGINT AS institution_id, root_id::BIGINT AS root_id
-        FROM lineage_df
-    """)
-    con.unregister("lineage_df")
-
-
 def _collab_table(con):
     print("classifying collaborations")
     started = time.time()
@@ -552,31 +469,6 @@ def _collab_table(con):
     """)
     n = con.execute("SELECT count(*) FROM work_collab").fetchone()[0]
     print(f"  {n:,} works in {time.time() - started:,.0f}s")
-
-
-def _world_year(con, world):
-    if world is None:
-        con.execute("""
-            CREATE TABLE world_year (
-                publication_year BIGINT, n_full BIGINT, tcs_full HUGEINT,
-                w_frac DOUBLE, tcs_w_frac DOUBLE
-            )
-        """)
-        return
-    print("world baseline by year")
-    con.execute("""
-        CREATE TABLE world_year AS
-        SELECT
-            publication_year,
-            count(ncs) AS n_full,
-            sum(citations) FILTER (WHERE ncs IS NOT NULL) AS tcs_full,
-            sum(1.0 / institutions_distinct_count) FILTER (
-                WHERE ncs IS NOT NULL AND institutions_distinct_count > 0) AS w_frac,
-            sum(citations * 1.0 / institutions_distinct_count) FILTER (
-                WHERE ncs IS NOT NULL AND institutions_distinct_count > 0) AS tcs_w_frac
-        FROM work_metrics
-        GROUP BY publication_year
-    """)
 
 
 def _table_glob(table):
@@ -779,7 +671,7 @@ def _citing_context(con, attrs, institutions):
     """)
 
 
-def _build_info(con, name, selection, info, world, details, stats, has_links):
+def _build_info(con, name, selection, info, world, details, stats):
     changed = con.execute(
         "SELECT count(*) FROM works WHERE cohort_changed"
     ).fetchone()[0]
@@ -801,7 +693,7 @@ def _build_info(con, name, selection, info, world, details, stats, has_links):
             n_resolved BIGINT, n_requests BIGINT, n_fetched BIGINT,
             n_cached BIGINT, n_refetched BIGINT,
             n_cohort_changed BIGINT, n_missing BIGINT,
-            has_citation_links BOOLEAN, fetched_from TIMESTAMP,
+            oar_version VARCHAR, fetched_from TIMESTAMP,
             fetched_to TIMESTAMP, n_citations_received BIGINT
         )
     """)
@@ -819,7 +711,7 @@ def _build_info(con, name, selection, info, world, details, stats, has_links):
             resolved, stats.get("requests", 0), stats.get("fetched", 0),
             stats.get("cached", 0), stats.get("refetched", 0),
             changed, missing,
-            bool(has_links), fetched_from, fetched_to, received,
+            _oar_version(), fetched_from, fetched_to, received,
         ],
     )
 

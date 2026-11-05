@@ -1,7 +1,7 @@
-"""Paths, the API key, and the constants a build and a query share.
+"""Paths, the API key, and the constants a build shares.
 
 Nothing here touches the network or DuckDB. ``set_data_dir`` changes where this
-process reads and writes; the default is ``~/oar-data``, or ``./data`` when the
+process reads and writes; the default is ``~/oar-data``, or ``./output`` when the
 code is a checkout of the repository.
 """
 
@@ -38,15 +38,12 @@ WORLD_ALL_TABLES = {
     "author_orcid": "author_orcid",
 }
 
-GROUPABLE = ("publication_year", "subfield", "is_proceedings", "oa_status", "work_type")
-
-
 def _default_data_dir():
     override = os.environ.get("OAR_DATA_DIR")
     if override:
         return Path(override).expanduser()
     if (REPO_DIR / "pyproject.toml").is_file() and (REPO_DIR / "oar").is_dir():
-        return REPO_DIR / "data"
+        return REPO_DIR / "output"
     return Path.home() / "oar-data"
 
 
@@ -62,32 +59,6 @@ DATA_DIR = _default_data_dir()
 
 def cache_dir():
     return DATA_DIR / "cache"
-
-
-def current_pointer():
-    return DATA_DIR / "current.txt"
-
-
-def remember(path):
-    """The database ``indicators`` opens when no path is given."""
-    pointer = current_pointer()
-    pointer.parent.mkdir(parents=True, exist_ok=True)
-    pointer.write_text(str(Path(path).resolve()))
-
-
-def current_db():
-    """The database built last in this data directory."""
-    pointer = current_pointer()
-    if pointer.is_file():
-        path = Path(pointer.read_text().strip())
-        if path.is_file():
-            return path
-    found = sorted(DATA_DIR.glob("*.duckdb"), key=lambda p: p.stat().st_mtime)
-    if not found:
-        raise RuntimeError(
-            f"no OAR database in {DATA_DIR}. Build one with oar.build(...)."
-        )
-    return found[-1]
 
 
 def api_key():

@@ -94,10 +94,6 @@ def cache_path(work_id):
     return config.cache_dir() / "works" / f"{int(work_id) % 1000:03d}" / f"{int(work_id)}.json.gz"
 
 
-def lineage_path(institution_id):
-    return config.cache_dir() / "lineage" / f"{int(institution_id)}.json"
-
-
 def read_work(work_id):
     """The cached work, or None when this build has never asked for it."""
     path = cache_path(work_id)
@@ -307,52 +303,6 @@ def _fetch_one(work_id, transport):
     if payload.get("id"):
         return payload
     return None
-
-
-def fetch_lineage(institutions, transport=None, refresh=False):
-    """``(institution_id, root_id)`` for an institution and the units under it.
-
-    OpenAlex's ``lineage`` filter returns the institution and its children. The
-    pairs let a collaboration count a lab and its university as one organisation.
-    """
-    transport = transport or HttpTransport(rps=_rps())
-    rows = []
-    for raw in institutions:
-        root = numeric_id(raw, letter="I")
-        if root is None:
-            raise ValueError(f"institution: not an OpenAlex id: {raw!r}")
-        cached = lineage_path(root)
-        if cached.is_file() and not refresh:
-            members = json.loads(cached.read_text())
-        else:
-            members = _lineage_members(root, transport)
-            cached.parent.mkdir(parents=True, exist_ok=True)
-            cached.write_text(json.dumps(members))
-        if root not in members:
-            members.append(root)
-        rows.extend((member, root) for member in members)
-    return rows
-
-
-def _lineage_members(root, transport):
-    members = []
-    cursor = "*"
-    while cursor:
-        payload = transport.get_json(
-            f"{config.API_BASE}/institutions",
-            _params({
-                "filter": f"lineage:I{root}",
-                "select": "id",
-                "per-page": 200,
-                "cursor": cursor,
-            }),
-        )
-        for row in payload.get("results") or []:
-            number = numeric_id(row.get("id"), letter="I")
-            if number is not None:
-                members.append(number)
-        cursor = (payload.get("meta") or {}).get("next_cursor")
-    return members
 
 
 def _rps():

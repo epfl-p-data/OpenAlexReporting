@@ -1,28 +1,21 @@
-"""OAR — a bibliometric warehouse for any set of OpenAlex works.
+"""OAR builds a bibliometric database for any set of OpenAlex works.
 
     import oar
 
     oar.build(name="epfl", institution="I5124864")
-    oar.indicators()                  # output, impact, collaboration, open access
-    oar.baseline(country="CH")        # the same indicators for a reference set
-    oar.partners()                    # who the set publishes with
 
-The build reads OAM for the work set and the citation scores, and the OpenAlex
-API for titles, authors and affiliations. The result is one DuckDB file. After
-that, nothing here needs OAM or the network.
-
-See the README for the indicators and for what a baseline compares against.
+The result is one DuckDB file and a markdown guide beside it. The guide
+holds the queries, each with its result. After the build, nothing here needs
+OAM or the network.
 """
 
 import re
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
-from .build import build, status
+from .build import build
 from .config import set_data_dir
-from .db import connect
 from .doc import doc
-from .indicators import baseline, indicators, partners, works
 
 
 def _package_version():
@@ -38,10 +31,7 @@ def _package_version():
 
 __version__ = _package_version()
 
-__all__ = [
-    "baseline", "build", "connect", "doc", "indicators", "partners",
-    "set_data_dir", "status", "works",
-]
+__all__ = ["build", "doc", "set_data_dir"]
 
 
 def __dir__():

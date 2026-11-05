@@ -8,5 +8,5 @@ authors:
     affiliation: EPFL
     email: gael.bernard@epfl.ch
 license: MIT
-version: 0.1.0
+version: 0.2.0
 repository-code: "https://github.com/epfl-p-data/OpenAlexReporting"

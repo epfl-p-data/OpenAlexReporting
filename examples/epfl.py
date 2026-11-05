@@ -1,4 +1,4 @@
-"""EPFL next to ETH Zurich and next to Switzerland.
+"""Build the EPFL database and compare it with ETH Zurich and Switzerland.
 
 Needs an OAM dataset (``oam.download(edges=True)``) and ``OPENALEX_API_KEY``.
 The first run fetches EPFL's works. A later run reuses the cache.
@@ -6,18 +6,13 @@ The first run fetches EPFL's works. A later run reuses the cache.
     python examples/epfl.py
 """
 
+import duckdb
+
 import oar
 
-oar.build(name="epfl", institution="I5124864")
-
-print("\nEPFL")
-print(oar.indicators(by=None).round(2).T)
-
-print("\nETH Zurich")
-print(oar.baseline(institution="I35440088", by=None).round(2).T)
-
-print("\nSwitzerland")
-print(oar.baseline(country="CH", by=None).round(2).T)
-
-print("\nPartners")
-print(oar.partners().head(15).to_string(index=False))
+path = oar.build(name="epfl", institution="I5124864")
+con = duckdb.connect(str(path), read_only=True)
+sql = oar.doc.examples()["Compare with a peer, a country and the world"]
+frame = con.execute(sql).fetchdf()
+recent = frame[frame["year"].between(2021, 2024)]
+print(recent.to_string(index=False))

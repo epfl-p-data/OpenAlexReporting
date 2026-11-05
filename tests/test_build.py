@@ -1,11 +1,13 @@
+import re
 import sys
 
+import duckdb
 import pytest
 
 import oar
 from oar import config
 
-from tests.fixture import ENTITY_IDS, LINEAGE, cache_entity, snapshot, write_oam
+from tests.fixture import ENTITY_IDS, cache_entity, snapshot, write_oam
 
 
 def _patch(monkeypatch, tmp_path, globs):
@@ -16,90 +18,105 @@ def _patch(monkeypatch, tmp_path, globs):
     monkeypatch.setattr(module, "parquet_glob", lambda table: globs[table])
     monkeypatch.setattr(module, "edges_installed", lambda: None)
     monkeypatch.setattr(module.fetch, "fetch_works", lambda *a, **k: cache_entity())
-    monkeypatch.setattr(module.fetch, "fetch_lineage", lambda *a, **k: list(LINEAGE))
 
 
-def test_build_cohort_rule_and_indicators(tmp_path, monkeypatch):
+def _rows(con, title, old=None, new=None):
+    sql = oar.doc.examples()[title]
+    if old is not None:
+        sql = sql.replace(old, new)
+    relation = con.execute(sql)
+    columns = [item[0] for item in relation.description]
+    return [dict(zip(columns, row)) for row in relation.fetchall()]
+
+
+def test_build_cohort_rule_and_examples(tmp_path, monkeypatch):
     globs = write_oam(tmp_path / "oam")
     _patch(monkeypatch, tmp_path, globs)
     path = oar.build(name="epfl", institution="I100")
+    con = duckdb.connect(str(path), read_only=True)
 
-    works = oar.works()
-    by_id = works.set_index("work_id")
-    assert by_id.loc[1, "publication_year"] == 2020
-    assert by_id.loc[1, "api_publication_year"] == 2019
-    assert bool(by_id.loc[1, "cohort_changed"]) is True
-    assert by_id.loc[2, "cohort_changed"] == False  # noqa: E712
-    assert by_id.loc[4, "cohort_changed"] == True  # noqa: E712  null vs false
-    assert by_id.loc[5, "api_status"] == "missing"
-    assert by_id.loc[5, "oa_status"] == "bronze"
-    assert by_id.loc[1, "title"] == "Paper 1"
+    by_id = {row["work_id"]: row for row in con.execute("""
+        SELECT work_id, publication_year, api_publication_year, cohort_changed,
+               api_status, oa_status, title
+        FROM works ORDER BY work_id
+    """).fetchdf().to_dict("records")}
+    assert by_id[1]["publication_year"] == 2020
+    assert by_id[1]["api_publication_year"] == 2019
+    assert bool(by_id[1]["cohort_changed"]) is True
+    assert by_id[2]["cohort_changed"] == False  # noqa: E712
+    assert by_id[4]["cohort_changed"] == True  # noqa: E712  null vs false
+    assert by_id[5]["api_status"] == "missing"
+    assert by_id[5]["oa_status"] == "bronze"
+    assert by_id[1]["title"] == "Paper 1"
 
-    overall = oar.indicators(by=None).iloc[0]
-    assert overall.P_all == 5
-    assert overall.P_scored == 3
-    assert overall.TCS_full == 4
-    assert overall.MCS_full == pytest.approx(4 / 3)
-    assert overall.MNCS_full == pytest.approx(7 / 3)
-    assert overall.PP_cited_full == pytest.approx(200 / 3)
-    assert overall.P_top10_full == 2
-    assert overall.P_top1_full == 1
-    assert overall.P_hot_full == 1
-    assert overall.h_index == 2
-    assert overall.percentile_full == pytest.approx(1.999 / 3)
-    assert overall.percentile_incites_full == pytest.approx(1 - 1.999 / 3)
-    assert overall.IRW_full == pytest.approx((4 / 3) / 6.8)
-    frac = oar.indicators(by=None, counting="frac").iloc[0]
-    assert frac.MNCS_frac == pytest.approx(1.75)
-    assert frac.TCS_frac == pytest.approx(2)
-    assert frac.IRW_frac == pytest.approx(0.125)
-    assert frac.PP_international_frac == pytest.approx(12.5)
-    assert frac.PP_single_institution_frac == pytest.approx(75)
+    impact = {row["year"]: row for row in _rows(con, "Impact by year")}
+    assert sorted(impact) == [2020, 2021]
+    assert impact[2020]["papers"] == 4
+    assert impact[2021]["papers"] == 1
+    assert impact[2020]["scored"] == 3
+    assert impact[2021]["scored"] == 0
+    assert impact[2020]["citations"] == 4
+    assert impact[2020]["citations_per_paper"] == pytest.approx(4 / 3)
+    assert impact[2020]["mncs"] == pytest.approx(7 / 3)
+    assert impact[2020]["pct_cited"] == pytest.approx(200 / 3)
+    assert impact[2020]["p_top10"] == 2
+    assert impact[2020]["p_top1"] == 1
+    assert impact[2020]["hot"] == 1
+    assert impact[2020]["percentile"] == pytest.approx(1.999 / 3)
+    assert 1 - impact[2020]["percentile"] == pytest.approx(1 - 1.999 / 3)
 
-    assert overall.P_international_full == 1
-    assert overall.P_domestic_full == 1
-    assert overall.P_industry_full == 1
-    assert overall.P_single_institution_full == 3
-    assert overall.PP_oa_gold_full == pytest.approx(20)
-    assert overall.PP_oa_bronze_full == pytest.approx(20)
-    assert overall.P_green_repository_full == 1
-    assert overall.P_green_submitted_full == 1
+    frac = _rows(con, "Fractional counting")[0]
+    assert frac["mncs_frac"] == pytest.approx(1.75)
+    assert frac["citations_frac"] == pytest.approx(2)
+    assert frac["pp_international_frac"] == pytest.approx(12.5)
+    assert frac["pp_single_institution_frac"] == pytest.approx(75)
 
-    by_year = oar.indicators(by="publication_year")
-    assert list(by_year.publication_year) == [2020, 2021]
-    assert list(by_year.P_all) == [4, 1]
-    assert list(by_year.P_scored) == [3, 0]
+    collab = _rows(con, "Collaboration by year")
+    assert sum(row["international"] for row in collab) == 1
+    assert sum(row["domestic"] for row in collab) == 1
+    assert sum(row["industry"] for row in collab) == 1
+    assert sum(row["single_institution"] for row in collab) == 3
 
-    eth = oar.baseline(institution="I200", by=None).iloc[0]
-    assert eth.P_scored == 2
-    assert eth.MNCS_full == pytest.approx(1.5)
-    assert eth.TCS_full == 22
+    access = _rows(con, "Open access by year")
+    papers = sum(row["papers"] for row in access)
+    assert 100 * sum(row["gold"] for row in access) / papers == pytest.approx(20)
+    assert 100 * sum(row["bronze"] for row in access) / papers == pytest.approx(20)
+    assert sum(row["repository"] for row in access) == 1
+    assert sum(row["repository_submitted"] for row in access) == 1
 
-    swiss = oar.baseline(country="CH", by=None).iloc[0]
-    assert swiss.P_all == 6
-    world = oar.baseline(world=True, by=None).iloc[0]
-    assert world.P_all == 11
-    assert world.P_scored == 5
-    assert world.IRW_full == pytest.approx(1)
-    named = oar.indicators(by="subfield").iloc[0]
-    assert named.subfield_name == "Artificial Intelligence"
+    assert _rows(con, "h-index")[0]["h_index"] == 2
+    relative = {row["name"]: row for row in _rows(con, "Impact relative to the world")}
+    assert relative["selection"]["irw"] == pytest.approx((4 / 3) / 6.8)
+    assert relative["selection"]["irw_frac"] == pytest.approx(0.125)
+    assert relative["world"]["irw"] == pytest.approx(1)
 
-    partners = oar.partners()
-    assert list(partners.partner_id) == [200, 300]
-    assert partners.set_index("partner_id").loc[200, "display_name"] == "ETH Zurich"
-    assert partners.set_index("partner_id").loc[300, "coauthors"] == 1
-    countries = oar.partners(level="country")
-    assert list(countries.country_code) == ["CH", "US"]
+    compared = _rows(con, "Compare with a peer, a country and the world", "35440088", "200")
+    eth = [row for row in compared if row["name"] == "ETH Zurich"]
+    assert sum(row["scored"] for row in eth) == 2
+    assert eth[0]["mncs"] == pytest.approx(1.5)
+    assert sum(row["citations"] for row in eth) == 22
+    swiss = [row for row in compared if row["name"] == "Switzerland"]
+    assert sum(row["papers"] for row in swiss) == 6
+    world = [row for row in compared if row["name"] == "world"]
+    assert sum(row["papers"] for row in world) == 11
+    assert sum(row["scored"] for row in world) == 5
 
-    con = oar.connect(path)
-    macro = con.execute("SELECT P_all, P_scored FROM indicators_overall()").fetchone()
-    assert macro == (5, 3)
-    assert con.execute("SELECT count(*) FROM baseline_world_by_year()").fetchone()[0] > 0
+    assert con.execute("""
+        SELECT subfield_name FROM dim_topics WHERE subfield_id = 1702
+    """).fetchone()[0] == "Artificial Intelligence"
+
+    partners = {row["display_name"]: row for row in _rows(con, "Partners")}
+    assert set(partners) == {"EPFL", "EPFL lab", "ETH Zurich", "Acme"}
+    assert partners["EPFL"]["works"] == 4
+    assert partners["EPFL lab"]["works"] == 1
+    assert partners["ETH Zurich"]["display_name"] == "ETH Zurich"
+    assert partners["Acme"]["coauthors"] == 1
+    assert sorted({row["country_code"] for row in partners.values()}) == ["CH", "US"]
 
     again = oar.build(name="epfl", institution="I100")
     assert again == path
 
-    con = oar.connect(path)
+    con = duckdb.connect(str(path), read_only=True)
     assert con.execute("SELECT ncs FROM work_metrics WHERE work_id = 4").fetchone()[0] is None
     assert con.execute("SELECT citations FROM work_metrics WHERE work_id = 4").fetchone()[0] == 4
     assert con.execute("SELECT ncs FROM work_metrics WHERE work_id = 1").fetchone()[0] == 2
@@ -141,10 +158,23 @@ def test_build_cohort_rule_and_indicators(tmp_path, monkeypatch):
         SELECT count(*) FROM information_schema.columns
         WHERE table_schema = 'main' AND column_name = 'updated_date'
     """).fetchone()[0] == 0
+    tables = {
+        row[0] for row in con.execute("""
+            SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'
+        """).fetchall()
+    }
+    assert "work_collab" in tables
+    assert "world_year" not in tables
+    assert "entity_direct" not in tables
+    assert "entity_institutions" not in tables
+    assert con.execute("SELECT oar_version FROM build_info").fetchone()[0] == oar.__version__
+    assert con.execute("""
+        SELECT count(*) FROM duckdb_functions()
+        WHERE function_name IN ('indicators_overall', 'indicators_by_year',
+                                'baseline_world_by_year', 'baseline_country_by_year')
+    """).fetchone()[0] == 0
     from oar.schema import TABLES
-    for (table,) in con.execute("""
-        SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'
-    """).fetchall():
+    for table in tables:
         assert table in TABLES, table
         described = TABLES[table]["columns"]
         for (column,) in con.execute("""
@@ -156,20 +186,34 @@ def test_build_cohort_rule_and_indicators(tmp_path, monkeypatch):
     assert "2026-10-14" in text
     assert "count(ncs)" in text
     assert "## Which papers are here, and which are scored" in text
-    assert "oam.download(edges=True)" in text
+    assert text.index("## Read this first") < text.index("## Where the data comes from")
+    assert "EPFL (I100), OpenAlex snapshot 2026-10-14: 5 works, 3 of them scored." in text
+    assert "Impact covers scored papers only, 60% of the selection." in text
+    assert "Every other work in OpenAlex, 11 of them" in text
+    assert '{"institution"' not in text
+    assert "built with world=None" not in text
     assert "{{" not in text
+    _assert_examples_have_results(text)
 
 
-def test_world_none_has_no_baseline(tmp_path, monkeypatch):
+def test_world_none_sees_only_the_selection(tmp_path, monkeypatch):
     globs = write_oam(tmp_path / "oam")
     _patch(monkeypatch, tmp_path, globs)
-    oar.build(name="local", institution="I100", world=None, details=False)
-    row = oar.indicators(by=None).iloc[0]
-    assert row.P_scored == 3
-    assert row.MNCS_full == pytest.approx(7 / 3)
-    assert row.IRW_full != row.IRW_full  # null: no world table
-    with pytest.raises(RuntimeError, match="world=None"):
-        oar.baseline(world=True)
+    path = oar.build(name="local", institution="I100", world=None, details=False)
+    con = duckdb.connect(str(path), read_only=True)
+    impact = {row["year"]: row for row in _rows(con, "Impact by year")}
+    assert impact[2020]["scored"] == 3
+    assert impact[2020]["mncs"] == pytest.approx(7 / 3)
+    copied = con.execute("SELECT count(*) FROM work_metrics").fetchone()[0]
+    inside = con.execute("""
+        SELECT count(*) FROM work_metrics m
+        SEMI JOIN entity_works e USING (work_id)
+    """).fetchone()[0]
+    assert copied == inside
+    text = path.with_suffix(".md").read_text()
+    assert "built with world=None" in text
+    assert "only the selection" in text
+    _assert_examples_have_results(text)
 
 
 def test_missing_edges_stop_the_build(tmp_path, monkeypatch):
@@ -185,3 +229,10 @@ def test_incomplete_downloaded_edges_stop_the_build(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules["oar.build"], "edges_installed", lambda: False)
     with pytest.raises(RuntimeError, match="oam.download\\(edges=True\\)"):
         oar.build(name="epfl", institution="I100")
+
+
+def _assert_examples_have_results(text):
+    parts = re.split(r"```sql\n.*?```\n\n", text, flags=re.S)
+    assert len(parts) == len(oar.doc.examples()) + 1
+    for part in parts[1:]:
+        assert part.startswith("| "), part[:80]

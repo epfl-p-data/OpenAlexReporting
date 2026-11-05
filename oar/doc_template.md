@@ -1,24 +1,52 @@
 # {{title}}
 
-How to query this database. The text is the same for every OAR database; the numbers were read from this file.
+{{selection}}, OpenAlex snapshot {{snapshot}}: {{works_summary}}
 
-Open it with DuckDB {{duckdb_version}} or newer, read-only: `duckdb -readonly {{title}}`, or `duckdb.connect(path, read_only=True)` in Python. An older DuckDB cannot read the file. Nothing else is needed: no OAR, no OAM, no network. The indicator queries are stored in the file as macros.
+## Read this first
+
+This file is a database, `{{title}}`. It answers the questions a research office asks of InCites: how much the selection publishes, how often it is cited compared with its field, who it publishes with, and how much of it is open access.
+
+What is inside:
+
+- The selection's works, with their full record: title, abstract, authors, affiliations, funders, open access, topics.
+- {{world_summary}}
+- The citations the selection received and the references it made. Citations between other works are not stored.
+
+How to use it:
+
+- With an AI assistant: give it this file and access to the database, and ask in plain words. Ask it to show the query it ran.
+- Without one: open the database with DuckDB {{duckdb_version}} or newer, read-only, with `duckdb -readonly {{title}}`, and start from one of the [examples](#examples). Each is followed by its result on this file. Nothing else is needed: no OAR, no OAM, no network.
+- Before trusting an answer, check one number against those results, for instance the top-10% share of a year in "Impact by year".
+
+Say these when you quote a number:
+
+- Which works it covers. OpenAlex counts datasets, software, preprints, peer reviews and errata as works; "Publications by year" leaves most of them out. A preprint and the article it became are often two works.
+- Impact covers scored papers only, {{scored_share}} of the selection. A paper outside OAM's scope, or in a cohort of fewer than 500 papers, has no score. Unscored is not the same as not research: many are real papers with incomplete metadata or a venue outside OAM's list, so report the scored share as coverage, not as quality.
+- The newest year is partial: its papers have had less time to be cited.
+- The top 10% compares a paper with papers of the same year, subfield and kind of venue, journal or conference. InCites also splits by document type, so the two numbers differ. Every paper tied at the threshold counts, so the world share is a little above 10%.
+- The percentile runs from 0 to 1, with 1 the most cited. InCites reads it the other way round.
+- Collaboration counts the institutions OpenAlex lists on a paper. A lab and its university count as two.
+- Open access, collaboration, funders and topics do not need a score, so they use every work. Say whether a figure covers all works or only scored ones.
+
+What it cannot answer:
+
+- Journal impact factors. They are not computed, in line with DORA.
+- A breakdown by school or lab. OpenAlex knows few sub-units of a university.
+- Titles or authors of other universities' papers, and citations between them.
+- Another citation window or self-citation rule. {{analysis}}
+
+For an AI assistant answering from this file: show the SQL you ran and its result. Say which works a figure covers, all works, a list of types, or scored papers only, and name the snapshot. Start from the closest example and keep its rules. The sections below are the reference: where the data comes from, how papers are scored, the rules a query follows, the examples, and every table.
 
 ## Where the data comes from
 
-The selection is `{{selection}}`.
 The scores, the work set and the world tables come from [OAM](https://github.com/epfl-p-data/OpenAlexImpactMetrics) {{oam_version}}, OpenAlex snapshot {{snapshot}}.
 OAM compares each in-scope paper with papers of the same subfield, the same publication year and the same kind of venue, journal or conference, and stores the normalised citation score and the top-10% and top-1% flags. OAM covers peer-reviewed research, about 13% of OpenAlex, which is why scored papers are fewer than all papers.
 
 Titles, abstracts, author names, affiliations, topics, keywords, sustainable-development goals, awards and open-access locations come from the OpenAlex API, fetched between {{fetched_from}} and {{fetched_to}}.
 
-{{analysis}}
-
 OAM's data is released under CC0. Say which snapshot you used. The descriptive fields stay under the OpenAlex licence. This database was built by OAR (OpenAlex Reporting).
 
 {{counts}}
-
-The citation links are required. Install OAM with `oam.download(edges=True)`, which fetches them beside the scores. `oam.download()` without that argument leaves them out, and the build stops.
 
 {{links}}
 
@@ -50,29 +78,30 @@ Types of the works outside the scope:
 
 {{scope_types}}
 
-What this means for a report:
-
-- `P_all` and `count(*)` count every type. For a figure called "publications", say which types it includes, or filter on `works.type`. Datasets, software, peer reviews and errata are rarely counted as publications.
-- A preprint and the article it became are often two works in OpenAlex, so counting both counts one piece of research twice.
-- Out of scope is not the same as not research. A work excluded only for `no_references` or `not_core_or_proceedings` is often a real paper with incomplete metadata or a venue outside the core list. Report the scored share as coverage, not as quality.
-- Open access, collaboration, funders, topics and sustainable-development goals do not depend on a score, so they can use every work. Say whether a figure covers all works or only scored ones.
+`count(*)` counts every type. For a figure called "publications", filter on `works.type`, as "Publications by year" does.
 
 ```sql
--- Output by type, and how much of each type is scored
+-- Output by type
 SELECT w.type, count(*) AS works, count(m.ncs) AS scored
 FROM works w
 LEFT JOIN work_metrics m USING (work_id)
 GROUP BY w.type
 ORDER BY works DESC;
+```
 
--- Publications by year, without data, software, reviews of other papers and corrections
-SELECT publication_year, count(*) AS publications
-FROM works
-WHERE type NOT IN ('dataset', 'software', 'peer-review', 'erratum', 'retraction',
-                   'paratext', 'supplementary-materials', 'standard')
-GROUP BY publication_year
-ORDER BY publication_year;
+```sql
+-- Publications by year
+SELECT w.publication_year AS year, count(*) AS publications
+FROM works w
+WHERE w.type NOT IN ('dataset', 'software', 'peer-review', 'erratum', 'retraction',
+                     'paratext', 'supplementary-materials', 'standard')
+GROUP BY w.publication_year
+ORDER BY year DESC;
+```
 
+A work with no type is left out of that count.
+
+```sql
 -- Why papers are not scored
 SELECT reason, count(*) AS works
 FROM works, unnest(excluded_because) AS u(reason)
@@ -102,131 +131,342 @@ When two columns describe the same thing, use the first:
 
 `works_attrs`, `work_institutions`, `work_metrics` and `work_collab` cover the copied world and have hundreds of millions of rows. Start from `works` or `entity_works`, or filter the world table first.
 
-The selection's sub-units roll up to it. `entity_institutions.root_id` is the parent. A collaboration count that forgets this treats a lab and its university as two institutions. The stored indicator macros already collapse them. A peer baseline does not collapse that peer's labs.
+Quote `1 - citation_normalized_percentile` when 0 should mean the most cited, as in InCites.
 
-The percentile runs from 0 to 1 with 1 as the most cited. InCites reads it the other way, so quote `1 - citation_normalized_percentile` when 0 should mean the most cited.
+A cohort is publication year, subfield and `is_proceedings`. Join `cohort_stats` on all three, with `IS NOT DISTINCT FROM` for `is_proceedings`, as "Cohort thresholds" does.
 
-Cohorts are publication year, subfield, and journal or conference. They do not split by document type, so a review and an article in the same subfield and year share a cohort. The top-10% flag includes every paper tied on the threshold, which is why a world share can sit a little above 10%.
+The scores are stored, not recomputed: a query cannot change the citation window or the self-citation rule. The author lists of citing papers are not stored either; `citations_received.is_author_self_citation` was computed at build time.
 
-The newest publication year is incomplete: those papers have had less time to be cited. Compare a year with its own cohort, which the normalised score already does, and say that the year is partial.
+## Examples
 
-## What this database does not contain
+A query about this selection should reproduce these. Full counting gives every paper weight 1. Where a result is long, the first 12 rows are shown.
 
-Journal impact factors are not computed. The citation window and the self-citation rule are whatever OAM was built with; this file does not recompute scores. Author lists of the citing papers are not stored: `is_author_self_citation` was computed at build time. OpenAlex knows few sub-units of a university, so a breakdown by school or lab is not available from these tables.
+| Question | Example | Column |
+|---|---|---|
+| Number of publications | Publications by year | `publications` |
+| Times cited | Times cited | `citations`, the snapshot count |
+| Times cited without self-citations | Times cited | `without_author_self`, `without_institutional_self` |
+| Cited by who | Who cites the selection | `country_code`. Group by `display_name` for institutions |
+| Cited in which year | Citations by year | `year` |
+| Self-citations | Times cited | `author_self_pct`, `institutional_self_pct` |
+| Citation impact | Impact by year | `citations_per_paper`, over scored papers |
+| Category normalised citation impact | Impact by year | `mncs`. The world average is 1 |
+| % of documents cited | Impact by year | `pct_cited` |
+| % in the top 10%, and the count | Impact by year | `pp_top10`, `p_top10` |
+| % in the top 1%, and the count | Impact by year | `pp_top1`, `p_top1` |
+| h-index | h-index | `h_index`, over scored papers |
+| Hot papers | Impact by year | `hot`. Percentile at least 0.999, and at least one citation: the top 0.1% of the cohort |
+| Impact relative to the world | Impact relative to the world | `irw`. The world row is 1 |
+| Average percentile | Impact by year | `percentile`, from 0 to 1, with 1 the most cited |
+| Co-authors, and co-authors per institution | Partners | `coauthors` and `works` |
+| International, domestic, industry, single institution | Collaboration by year | those columns. Direct affiliations, as OpenAlex records them |
+| Open access | Open access by year | `gold` includes diamond. `bronze` is free to read. `green` is the exclusive status |
+| Journal impact factors | | Not computed |
+| World, a country, a peer | Compare with a peer, a country and the world | one line of `sets` each |
 
-## Reference values
+Fractional counting gives a shared paper a weight of one over its number of institutions. That example has the fractional scores and the fractional collaboration shares.
 
-A query about this selection should reproduce these. They come from `indicators_overall()` and `indicators_by_year()`. `P_all` counts every work, of every OpenAlex type, including datasets and software, so filter on `works.type` for a publications-only count.
-
-{{reference_values}}
-
-## Queries
-
-Output, scored papers, mean normalised citation score and the top-10% share by year. Full counting gives every paper weight 1.
+Scored papers, their citations, the mean normalised citation score and the top shares, by year. Averages skip a paper with no score, so the citation and impact columns cover scored papers only. `papers` counts every work.
 
 ```sql
+-- Impact by year
 SELECT
-    w.publication_year,
+    w.publication_year AS year,
     count(*) AS papers,
     count(m.ncs) AS scored,
+    sum(m.citations) FILTER (WHERE m.ncs IS NOT NULL) AS citations,
+    avg(m.citations) FILTER (WHERE m.ncs IS NOT NULL) AS citations_per_paper,
     avg(m.ncs) AS mncs,
-    100 * avg(m.is_in_top_10_percent::INT) AS pp_top10
+    100 * avg((m.citations > 0)::INT) FILTER (WHERE m.ncs IS NOT NULL) AS pct_cited,
+    count(*) FILTER (WHERE m.ncs IS NOT NULL AND m.is_in_top_10_percent) AS p_top10,
+    100 * avg(m.is_in_top_10_percent::INT) AS pp_top10,
+    count(*) FILTER (WHERE m.ncs IS NOT NULL AND m.is_in_top_1_percent) AS p_top1,
+    100 * avg(m.is_in_top_1_percent::INT) AS pp_top1,
+    count(*) FILTER (
+        WHERE m.ncs IS NOT NULL
+          AND m.citation_normalized_percentile >= 0.999
+          AND m.citations >= 1
+    ) AS hot,
+    avg(m.citation_normalized_percentile) AS percentile
 FROM works w
 LEFT JOIN work_metrics m USING (work_id)
 GROUP BY w.publication_year
-ORDER BY w.publication_year;
+ORDER BY year DESC;
 ```
 
-The same indicators, with collaboration and open access, are stored as macros:
+The most cited scored papers of the selection. A peer's papers are in the world tables, and their titles are not, so this list is the selection only.
 
 ```sql
-SELECT publication_year, P_all, P_scored, MNCS_full, PP_top10_full
-FROM indicators_by_year();
-
-SELECT * FROM indicators_overall();
-SELECT * FROM baseline_world_by_year();
-SELECT * FROM baseline_country_by_year('CH');
-```
-
-Fractional top 10%. A paper with four institutions counts as a quarter.
-
-```sql
-SELECT
-    w.publication_year,
-    100 * weighted_avg(m.is_in_top_10_percent::INT, 1.0 / m.institutions_distinct_count) AS pp_top10_frac
+-- Most cited papers
+SELECT w.publication_year AS year, w.title, m.citations, m.ncs,
+       m.is_in_top_10_percent AS top10
 FROM works w
 JOIN work_metrics m USING (work_id)
 WHERE m.ncs IS NOT NULL
-GROUP BY w.publication_year
-ORDER BY w.publication_year;
+ORDER BY m.citations DESC, w.work_id
+LIMIT 20;
+```
+
+Look up an institution id here, then paste the number into the comparison.
+
+```sql
+-- Find an institution
+SELECT institution_id, display_name, country_code, type
+FROM dim_institutions
+WHERE display_name ILIKE '%Zurich%'
+ORDER BY display_name
+LIMIT 20;
+```
+
+The selection, one peer, one country and the world. `papers` counts every work and `scored` is `count(ncs)`. Add a line to `sets` for another peer. Replace the institution id and the country code; the id is a number, as in the example above. The world is every work, so it is counted from `works_attrs` and `work_metrics` directly.
+
+```sql
+-- Compare with a peer, a country and the world
+WITH sets AS (
+    SELECT 'selection' AS name, work_id FROM entity_works
+    UNION ALL
+    SELECT DISTINCT 'ETH Zurich', work_id
+    FROM work_institutions
+    WHERE institution_id = 35440088
+    UNION ALL
+    SELECT DISTINCT 'Switzerland', wi.work_id
+    FROM work_institutions wi
+    JOIN dim_institutions di USING (institution_id)
+    WHERE di.country_code = 'CH' AND wi.is_direct
+),
+world_papers AS (
+    SELECT publication_year, count(*) AS papers
+    FROM works_attrs
+    GROUP BY publication_year
+),
+world_scores AS (
+    SELECT
+        publication_year,
+        count(ncs) AS scored,
+        sum(citations) FILTER (WHERE ncs IS NOT NULL) AS citations,
+        avg(ncs) AS mncs,
+        100 * avg(is_in_top_10_percent::INT) AS pp_top10
+    FROM work_metrics
+    GROUP BY publication_year
+)
+SELECT
+    a.publication_year AS year,
+    s.name,
+    count(*) AS papers,
+    count(m.ncs) AS scored,
+    sum(m.citations) FILTER (WHERE m.ncs IS NOT NULL) AS citations,
+    avg(m.ncs) AS mncs,
+    100 * avg(m.is_in_top_10_percent::INT) AS pp_top10
+FROM sets s
+JOIN works_attrs a USING (work_id)
+LEFT JOIN work_metrics m USING (work_id)
+GROUP BY ALL
+UNION ALL
+SELECT
+    p.publication_year,
+    'world',
+    p.papers,
+    coalesce(s.scored, 0),
+    s.citations,
+    s.mncs,
+    s.pp_top10
+FROM world_papers p
+LEFT JOIN world_scores s USING (publication_year)
+ORDER BY year DESC, name;
+```
+
+A paper with four institutions counts as a quarter. The weight is `1 / institutions_distinct_count`, and for a work with no score it falls back to one over `work_collab.n_inst`. Impact averages still skip unscored papers. The collaboration shares use every paper.
+
+```sql
+-- Fractional counting
+WITH weights AS (
+    SELECT
+        m.ncs,
+        m.citations,
+        m.is_in_top_10_percent,
+        c.n_inst,
+        c.n_countries,
+        coalesce(
+            1.0 / nullif(m.institutions_distinct_count, 0),
+            1.0 / nullif(c.n_inst, 0)
+        ) AS weight
+    FROM works w
+    LEFT JOIN work_metrics m USING (work_id)
+    LEFT JOIN work_collab c USING (work_id)
+)
+SELECT
+    weighted_avg(ncs, weight) AS mncs_frac,
+    sum(citations * weight) FILTER (WHERE ncs IS NOT NULL) AS citations_frac,
+    100 * weighted_avg(is_in_top_10_percent::INT, weight) AS pp_top10_frac,
+    100.0 * sum(weight) FILTER (WHERE n_countries >= 2) / sum(weight) AS pp_international_frac,
+    100.0 * sum(weight) FILTER (WHERE n_inst = 1) / sum(weight) AS pp_single_institution_frac
+FROM weights;
+```
+
+Mean citations of the scored papers divided by the world's mean citations in the same year. A value of 1 matches the world. `irw_frac` divides the weighted means.
+
+```sql
+-- Impact relative to the world
+WITH world AS (
+    SELECT
+        publication_year,
+        avg(citations) AS mean_citations,
+        sum(citations * 1.0 / institutions_distinct_count)
+            / sum(1.0 / institutions_distinct_count) AS mean_citations_frac
+    FROM work_metrics
+    WHERE ncs IS NOT NULL
+    GROUP BY publication_year
+)
+SELECT
+    m.publication_year AS year,
+    'selection' AS name,
+    avg(m.citations) / any_value(w.mean_citations) AS irw,
+    weighted_avg(m.citations, 1.0 / m.institutions_distinct_count)
+        / any_value(w.mean_citations_frac) AS irw_frac
+FROM entity_works e
+JOIN work_metrics m USING (work_id)
+JOIN world w ON w.publication_year = m.publication_year
+WHERE m.ncs IS NOT NULL
+GROUP BY m.publication_year
+UNION ALL
+SELECT publication_year, 'world', 1.0, 1.0
+FROM world
+ORDER BY year DESC, name;
 ```
 
 h-index of the scored papers:
 
 ```sql
-SELECT max(rk) AS h_index
+-- h-index
+SELECT max(rk) FILTER (WHERE citations >= rk) AS h_index
 FROM (
-    SELECT row_number() OVER (ORDER BY citations DESC) AS rk, citations
-    FROM work_metrics
-    WHERE work_id IN (SELECT work_id FROM entity_works) AND ncs IS NOT NULL
-)
-WHERE citations >= rk;
+    SELECT row_number() OVER (ORDER BY m.citations DESC, m.work_id) AS rk,
+           m.citations
+    FROM work_metrics m
+    JOIN entity_works e USING (work_id)
+    WHERE m.ncs IS NOT NULL
+);
 ```
 
-Who the selection publishes with. Sub-units of the selection are removed.
+Collaboration, from the direct affiliations OpenAlex records. International is two or more countries. Domestic is two or more institutions in one country. Single institution is one institution. Industry is any institution of type `company`. A lab and its university count separately when OpenAlex lists both. One paper can be international and with industry at the same time, so the columns are not a partition.
 
 ```sql
-WITH lineage AS (
-    SELECT institution_id, min(root_id) AS root_id
-    FROM entity_institutions GROUP BY institution_id
-),
-direct AS (
-    SELECT d.work_id,
-           coalesce(l.root_id, d.institution_id) AS institution_id
-    FROM entity_direct d
-    LEFT JOIN lineage l USING (institution_id)
-)
-SELECT di.display_name, di.country_code, count(DISTINCT d.work_id) AS works
-FROM direct d
+-- Collaboration by year
+SELECT
+    w.publication_year AS year,
+    count(*) AS papers,
+    count(*) FILTER (WHERE c.n_countries >= 2) AS international,
+    count(*) FILTER (WHERE c.n_inst >= 2 AND c.n_countries = 1) AS domestic,
+    count(*) FILTER (WHERE c.n_inst = 1) AS single_institution,
+    count(*) FILTER (WHERE c.has_industry) AS industry
+FROM works w
+LEFT JOIN work_collab c USING (work_id)
+GROUP BY w.publication_year
+ORDER BY year DESC;
+```
+
+Who the selection publishes with. The first rows are the selection itself, because its own affiliations are in the table. `works` is the co-publications and `coauthors` is the distinct authors on that institution's side.
+
+```sql
+-- Partners
+SELECT
+    di.display_name,
+    di.country_code,
+    count(DISTINCT wi.work_id) AS works,
+    count(DISTINCT a.author_id) AS coauthors
+FROM work_institutions wi
+JOIN entity_works e USING (work_id)
 JOIN dim_institutions di USING (institution_id)
-WHERE d.institution_id NOT IN (SELECT root_id FROM lineage)
-GROUP BY 1, 2
-ORDER BY works DESC
+LEFT JOIN work_author_institutions a
+    ON a.work_id = wi.work_id AND a.institution_id = wi.institution_id
+WHERE wi.is_direct
+GROUP BY ALL
+ORDER BY works DESC, di.display_name
 LIMIT 20;
 ```
 
-Countries citing the selection, citations by year, and the two self-citation shares. The build requires the citation links, so these tables are filled.
+Open access by the exclusive status, so gold, hybrid, green, bronze and closed add up to `papers`. Gold includes diamond. Bronze is what OpenAlex calls free to read. The repository columns are a second reading: a repository copy, whatever other status the paper has, split by the version of that copy.
 
 ```sql
-SELECT di.country_code, count(*) AS citations
-FROM citations_received c
-JOIN work_institutions wi ON wi.work_id = c.citing_id AND wi.is_direct
-JOIN dim_institutions di USING (institution_id)
-GROUP BY 1
-ORDER BY citations DESC;
-
-SELECT citing_year, count(*) AS citations
-FROM citations_received
-GROUP BY 1
-ORDER BY 1;
-
+-- Open access by year
 SELECT
+    w.publication_year AS year,
+    count(*) AS papers,
+    count(*) FILTER (WHERE w.oa_status IN ('gold', 'diamond')) AS gold,
+    count(*) FILTER (WHERE w.oa_status = 'hybrid') AS hybrid,
+    count(*) FILTER (WHERE w.oa_status = 'green') AS green,
+    count(*) FILTER (WHERE w.oa_status = 'bronze') AS bronze,
+    count(*) FILTER (WHERE w.oa_status = 'closed') AS closed,
+    count(*) FILTER (WHERE l.repository) AS repository,
+    count(*) FILTER (WHERE l.submitted) AS repository_submitted,
+    count(*) FILTER (WHERE l.accepted) AS repository_accepted,
+    count(*) FILTER (WHERE l.published) AS repository_published
+FROM works w
+LEFT JOIN (
+    SELECT
+        work_id,
+        bool_or(source_type = 'repository') AS repository,
+        bool_or(source_type = 'repository' AND version = 'submittedVersion') AS submitted,
+        bool_or(source_type = 'repository' AND version = 'acceptedVersion') AS accepted,
+        bool_or(source_type = 'repository' AND version = 'publishedVersion') AS published
+    FROM work_locations
+    GROUP BY work_id
+) l USING (work_id)
+GROUP BY w.publication_year
+ORDER BY year DESC;
+```
+
+Citations of the selection, from the snapshot. An author self-citation is two works that share an author. An institutional self-citation is a selected work citing a selected work. Dropping those links from this count does not change the scores: the scores include self-citations unless OAM was built with `exclude_self_citations`.
+
+```sql
+-- Times cited
+SELECT
+    count(*) AS citations,
+    count(*) FILTER (WHERE NOT is_author_self_citation) AS without_author_self,
+    count(*) FILTER (WHERE NOT citing_in_entity) AS without_institutional_self,
     100.0 * avg(citing_in_entity::INT) AS institutional_self_pct,
     100.0 * avg(is_author_self_citation::INT) AS author_self_pct
 FROM citations_received;
 ```
 
-Expected citations and the top-10% threshold of a paper's cohort:
+Countries of the citing works, counting direct affiliations. A citation whose citing work has no institution in the snapshot is absent here; the total is the times-cited example. Group by `di.display_name` instead of `di.country_code` to see institutions.
 
 ```sql
-SELECT m.work_id, m.citations, s.mean_citations AS expected, s.p90 AS top10_at
+-- Who cites the selection
+SELECT di.country_code, count(*) AS citations
+FROM citations_received c
+JOIN work_institutions wi ON wi.work_id = c.citing_id AND wi.is_direct
+JOIN dim_institutions di USING (institution_id)
+GROUP BY di.country_code
+ORDER BY citations DESC, di.country_code;
+```
+
+```sql
+-- Citations by year
+SELECT citing_year AS year, count(*) AS citations
+FROM citations_received
+GROUP BY citing_year
+ORDER BY year DESC;
+```
+
+Expected citations and the top-10% threshold of a paper's cohort. `expected` is the cohort mean, which is what `ncs` divides by. `top10_at` is the citation count where the top 10% starts.
+
+```sql
+-- Cohort thresholds
+SELECT
+    m.work_id,
+    m.publication_year AS year,
+    m.citations,
+    s.mean_citations AS expected,
+    s.p90 AS top10_at
 FROM work_metrics m
 JOIN entity_works e USING (work_id)
 JOIN cohort_stats s
-  ON s.publication_year = m.publication_year
- AND s.subfield = m.subfield
- AND s.is_proceedings IS NOT DISTINCT FROM m.is_proceedings
-WHERE m.ncs IS NOT NULL;
+    ON s.publication_year = m.publication_year
+   AND s.subfield = m.subfield
+   AND s.is_proceedings IS NOT DISTINCT FROM m.is_proceedings
+WHERE m.ncs IS NOT NULL
+ORDER BY m.citations DESC, m.work_id;
 ```
 
 ## Tables

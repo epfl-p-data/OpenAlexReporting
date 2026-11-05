@@ -2,84 +2,77 @@
 
 [![PyPI](https://img.shields.io/pypi/v/openalex-reporting)](https://pypi.org/project/openalex-reporting/)
 
-OAR builds a bibliometric database for any set of papers: a university, a researcher, a country, a funder's portfolio or a list of DOIs. It answers the questions a research office asks of InCites. How many papers, how often they are cited relative to their field, who the institution publishes with, and how much of the output is open access.
+OAR builds a bibliometric database for a university. The same call works for a researcher, a country, a funder or a list of DOIs. The result is one DuckDB file and a markdown guide beside it. The guide holds the queries, each with its result on that file. Reading them needs DuckDB 2.0 or newer and nothing else.
 
-The citation scores come from [OAM](https://github.com/epfl-p-data/OpenAlexImpactMetrics). OAM compares each paper with papers of the same subfield, the same publication year and the same kind of venue, journal or conference, and it stores the result as ids. OAR keeps those scores and adds what they leave out: titles, authors, affiliations and the open-access copy. The result is one DuckDB file. After the build, nothing calls OAM or the network, and the file can be handed to someone who does not have either installed.
+The citation scores come from [OAM](https://github.com/epfl-p-data/OpenAlexImpactMetrics). OAM compares each paper with papers of the same subfield, the same publication year and the same kind of venue, journal or conference. OAR keeps those scores and adds titles, authors, affiliations and the open-access copy.
 
-A paper is scored only when it is in OAM's scope, peer-reviewed research in English, about 13% of OpenAlex. `P_all` counts every work in the set, of every OpenAlex type, including datasets and software. `P_scored` counts the ones the impact indicators use. For EPFL the two differ by about a third, and a report should say so.
+A paper is scored only when it is in OAM's scope, peer-reviewed research in English, about 13% of OpenAlex. `count(*)` counts every work in the set, of every OpenAlex type, including datasets and software. `count(ncs)` counts the ones an impact average uses. For EPFL the two are 148,555 and 96,201, and a report should say which one it shows.
 
 ## Get started
 
 Python 3.11 or newer.
 
 ```bash
-pip install openalex-reporting             # query a database that already exists
-pip install 'openalex-reporting[build]'    # also install OAM, which oar.build reads
+pip install 'openalex-reporting[build]'
 ```
 
-Querying needs DuckDB 2.0 or newer. The install above provides it. An older DuckDB cannot open a file this package writes.
-
-`oar.build` reads an OAM dataset. Install it once, from the machine that builds the database. One call fetches both Zenodo files: the scores, and the citation links published beside them.
+`oar.build` reads an OAM dataset. Install it once, on the machine that builds the database. One call fetches both Zenodo files: the scores, 12 GB, and the citation links published beside them, 9.9 GB.
 
 ```python
 import oam
-oam.download(edges=True)       # 12 GB plus the citation links, 9.9 GB, into ~/oam-data
+oam.download(edges=True)       # into ~/oam-data
 ```
 
-`oam.download()` without `edges=True` skips the links, and `oar.build` then stops. From archives already on disk, give the folder that holds both `oam-<snapshot>.tar` and `edges-<snapshot>.tar`: `oam.download("path/to/dist", edges=True)`. OAR still reads one OAM data directory.
+`oam.download()` without `edges=True` skips the links, and `oar.build` then stops. From archives already on disk, give the folder that holds both `oam-<snapshot>.tar` and `edges-<snapshot>.tar`: `oam.download("path/to/dist", edges=True)`.
 
-Then build. This one is EPFL. The same call works for an author, an ORCID, a country, a funder or a list of DOIs.
+The institution id is the number in its OpenAlex URL. `https://openalex.org/I5124864` is EPFL, so the argument is `I5124864`. Set `OPENALEX_API_KEY` before building. A university is about ten thousand requests; without a key the daily limit is too low. Copy `.env.example` to `.env` to keep the key out of the shell history.
 
 ```python
 import oar
 
 oar.build(name="epfl", institution="I5124864")
-oar.indicators(by=None)
 ```
 
-The file lands in `./data` when Python imports this checkout, which it does when you run it from the repository directory, and in `~/oar-data` otherwise. `oar.set_data_dir(path)` or the environment variable `OAR_DATA_DIR` puts it somewhere else. Set `OPENALEX_API_KEY` before building. A university is a few thousand requests; without a key the daily limit is too low. Copy `.env.example` to `.env` to keep the key out of the shell history.
+The file lands in `./output` when Python imports this checkout, which it does when you run it from the repository directory, and in `~/oar-data` otherwise. `oar.set_data_dir(path)` or the environment variable `OAR_DATA_DIR` puts it somewhere else. `output/` is not committed.
 
-A second call with the same selection does nothing if that snapshot was already built. The API responses are cached per work, so the next institution reuses the papers the two share.
+For EPFL that is about 150,000 works, about 13,000 API requests, and a file of 8.0 GB. The build took about 30 minutes once the download had finished. A second call with the same selection does nothing if that snapshot was already built. The API responses are cached per work, so the next institution reuses the papers the two share.
 
-## What a build stores
+The same call works for an author, an ORCID, a country, a funder or a list of DOIs. `world="all"` also copies authors, DOIs and ORCIDs, which a comparison against a researcher needs. A country the size of the United States is a few million API requests; build it with `details=False` and the counts come from the world tables alone. [Building](docs/building.md) has every option.
 
-The file has two parts.
+## What you get
 
-The **entity** is this selection, described by the API: title, abstract, authors, affiliations, funders, locations, and the citation count in each recent year. The publication year, the subfield and the journal-or-conference flag are taken from the OAM snapshot, not from the API. Those three are what a score was computed from. When the API disagrees, the API values are kept beside them and the work is flagged `cohort_changed`. The build prints how often that happens.
+Two files with the same stem, for example `epfl-2026-10-14.duckdb` and `epfl-2026-10-14.md`.
 
-The **world** is every work's id, score and institutional affiliation, copied from OAM, about 8 GB. That is what a baseline is computed from: the world, a country, or another institution. It is ids and names, not the text of every paper. `world="all"` also copies authors, DOIs and ORCIDs, so a researcher can be a peer. `world=None` keeps only the selection, and baselines are then unavailable.
+The database has two parts. The selection is this set of works, described by the API: title, abstract, authors, affiliations, funders, locations. The publication year, the subfield and the journal-or-conference flag come from the OAM snapshot, because those three are what a score was computed from. The world is every work's id, score and institutional affiliation, copied from OAM, about 8 GB. A comparison with another institution, a country or the world reads it. It holds ids and names. `world=None` keeps only the selection, and those comparisons then see only it.
 
-A paper in a cohort of fewer than 500 works keeps its row and its raw citation count, but its normalised score, percentile and top-10% and top-1% flags are NULL. An impact average skips those NULLs, so it does not need a reliability filter. `count(ncs)` is the number of scored papers.
+The guide opens with one page for the people who will read the numbers: what the file holds, how to use it with an AI assistant, and what to say when quoting a figure. The rest describes every table and column, explains which papers are scored, and gives the queries. The text is [`oar/doc_template.md`](oar/doc_template.md), the same for every database. The build fills in the numbers, runs each query and writes the first rows of its result. `oar.doc(path)` writes the guide again after the template changes.
 
-The file stores who cited the selection, in which year, and whether the citation is a self-citation. That comes from OAM's citation links, which `oam.download(edges=True)` installs. The build stops when they are missing.
+[An EPFL guide](docs/example-epfl.md) is a full example of that file.
 
-The build writes a markdown file next to the database, with the same stem: `epfl-2026-10-14.md` beside `epfl-2026-10-14.duckdb`. It describes every table and column, explains which papers are scored and which are not, gives queries, and records reference values taken from that file. The text is `oar/doc_template.md`, the same for every database; the build fills in the numbers and the table list, and `oar.doc()` rewrites the file after the template changes.
+## A query
 
-The full OpenAlex snapshot is not stored. It is more than a terabyte, and the baselines do not need it.
-
-## The indicators
-
-`oar.indicators()` returns one row per group. `counting="full"` gives every paper weight 1. `counting="frac"` gives a paper shared with other institutions a weight of one over the number of institutions. Impact uses scored papers, the ones with a normalised score, which is OAM's rule of cohorts of at least 500, so `MNCS_full` matches `oam.aggregate`.
-
-```python
-oar.indicators(by="publication_year")          # this selection
-oar.baseline(world=True)                        # every scored paper
-oar.baseline(country="CH")                      # Switzerland
-oar.baseline(institution="I35440088")           # ETH Zurich
-oar.partners().head(20)                         # who EPFL publishes with
-oar.works().head(20)                            # one row per paper, with its scores
-```
-
-The same queries are stored in the file for a SQL client:
+Scored papers, the mean normalised citation score and the top-10% share. EPFL, 2021 to 2024, from the snapshot of 14 October 2026:
 
 ```sql
-SELECT * FROM indicators_by_year();
-SELECT * FROM indicators_overall();
-SELECT * FROM baseline_world_by_year();
-SELECT * FROM baseline_country_by_year('CH');
+SELECT w.publication_year AS year,
+       count(m.ncs) AS scored,
+       avg(m.ncs) AS mncs,
+       100 * avg(m.is_in_top_10_percent::INT) AS pp_top10
+FROM works w
+LEFT JOIN work_metrics m USING (work_id)
+WHERE w.publication_year BETWEEN 2021 AND 2024
+GROUP BY w.publication_year
+ORDER BY year;
 ```
 
-[Indicators](docs/indicators.md) maps each of these columns to the InCites list they stand in for, and records the ones that are not computed. [Building](docs/building.md) is the build, [querying](docs/querying.md) is every function, and [schema](docs/schema.md) is every table.
+| year | scored | mncs | pp_top10 |
+|---|---:|---:|---:|
+| 2021 | 4,498 | 1.80 | 20.08 |
+| 2022 | 4,349 | 1.89 | 20.74 |
+| 2023 | 4,470 | 1.74 | 20.25 |
+| 2024 | 4,457 | 1.83 | 21.11 |
+
+`count(ncs)` is the scored papers. `mncs` is the mean of OAM's normalised citation score, and the world average is 1. `pp_top10` is the share OAM flagged in the top 10% of their cohort. The guide has the same figures together with collaboration, open access, a peer, a country and the world.
 
 ## An example
 
@@ -87,6 +80,6 @@ SELECT * FROM baseline_country_by_year('CH');
 
 ## Data and licence
 
-The descriptive fields come from the [OpenAlex API](https://openalex.org). The scores and the world tables come from OAM's snapshot, which is released under CC0. Say which snapshot you used. `oar.status()` prints it.
+The descriptive fields come from the [OpenAlex API](https://openalex.org). The scores and the world tables come from OAM's snapshot, which is released under CC0. Say which snapshot you used. `build_info` in the file records it.
 
 OAR is released under the MIT licence. See [LICENSE](LICENSE).

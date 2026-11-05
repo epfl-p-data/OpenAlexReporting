@@ -33,7 +33,7 @@ TABLES = {
             "n_refetched": "Works fetched a second time because the list endpoint stopped at 100 authorships.",
             "n_cohort_changed": "Works whose API year, subfield or proceedings flag differs from OAM.",
             "n_missing": "Works the API no longer has.",
-            "has_citation_links": "True. The build requires OAM's edge list and stops without it. oam.download(edges=True) installs the list.",
+            "oar_version": "Version of OAR that wrote this file. A different version rebuilds it.",
             "fetched_from": "Earliest API fetch time among the works.",
             "fetched_to": "Latest API fetch time among the works.",
             "n_citations_received": "Rows in citations_received.",
@@ -198,24 +198,6 @@ TABLES = {
             "award_name": "Award title. Often null.",
         },
     ),
-    "entity_direct": _table(
-        "Direct institution affiliations of the selected works, copied out of the world table so a query does not scan it.",
-        "work_id, institution_id",
-        "OAM work_institutions, is_direct.",
-        {
-            "work_id": "Work id.",
-            "institution_id": "Institution id of a direct affiliation. Sub-units are not collapsed here; collapse them with entity_institutions when counting partners.",
-        },
-    ),
-    "entity_institutions": _table(
-        "The selected institution and the sub-units OpenAlex lists under it.",
-        "institution_id",
-        "OpenAlex API lineage filter, at build time.",
-        {
-            "institution_id": "A sub-unit, or the institution itself.",
-            "root_id": "The selected institution this sub-unit rolls up to.",
-        },
-    ),
     "work_metrics": _table(
         "OAM citation scores. One row per in-scope work in the copied world, not only the selection. Join entity_works or works to restrict to the selection.",
         "work_id",
@@ -230,8 +212,8 @@ TABLES = {
             "citation_normalized_percentile": "Percentile inside the cohort, from 0 to 1, where 1 is the most cited. NULL when the cohort is too small. InCites reads a percentile in the opposite direction: use 1 minus this.",
             "is_in_top_10_percent": "True when citations are at or above the cohort 90th percentile and at least 1. Ties at the threshold all count, so a year can be slightly above 10 percent. NULL when the cohort is too small.",
             "is_in_top_1_percent": "True when citations are at or above the cohort 99th percentile and at least 1. NULL when the cohort is too small.",
-            "openalex_fwci": "OpenAlex field-weighted citation impact, stored beside OAM's score. It uses a different window and is not the number the indicators use.",
-            "openalex_citation_normalized_percentile": "OpenAlex's own percentile. Not the one the indicators use.",
+            "openalex_fwci": "OpenAlex field-weighted citation impact, stored beside OAM's score. It uses a different window. The examples use ncs.",
+            "openalex_citation_normalized_percentile": "OpenAlex's own percentile. The examples use citation_normalized_percentile.",
             "openalex_is_in_top_10_percent": "OpenAlex's own top-10% flag.",
             "openalex_is_in_top_1_percent": "OpenAlex's own top-1% flag.",
             "cohort_n_works": "Works in the cohort, including this one.",
@@ -240,7 +222,7 @@ TABLES = {
         },
     ),
     "works_attrs": _table(
-        "One row per OpenAlex work in the copied world: the attributes a baseline filters on. Hundreds of millions of rows. Filter by the selection before joining it.",
+        "One row per OpenAlex work in the copied world: the attributes a comparison filters on. Hundreds of millions of rows. Filter by the selection before joining it.",
         "work_id",
         "OAM.",
         {
@@ -279,24 +261,12 @@ TABLES = {
     "work_collab": _table(
         "One row per work in the copied world, classifying its direct affiliations.",
         "work_id",
-        "Computed at build time from work_institutions and dim_institutions. The selection's own collaboration is recomputed so its sub-units collapse.",
+        "Computed at build time from work_institutions and dim_institutions. Direct affiliations, as OpenAlex records them, for every work including the selection. A lab and its university count as two institutions when OpenAlex lists both.",
         {
             "work_id": "Work id.",
             "n_inst": "Distinct direct institutions.",
             "n_countries": "Distinct countries of those institutions.",
             "has_industry": "True when any direct institution has type company.",
-        },
-    ),
-    "world_year": _table(
-        "Per publication year, the citation totals of scored papers in the copied world. Impact relative to the world divides by this.",
-        "publication_year",
-        "Computed from work_metrics. Empty when the database was built with world=None.",
-        {
-            "publication_year": "Publication year.",
-            "n_full": "Scored papers, count(ncs).",
-            "tcs_full": "Sum of citations of scored papers.",
-            "w_frac": "Sum of fractional weights of scored papers.",
-            "tcs_w_frac": "Sum of citations times the fractional weight.",
         },
     ),
     "cohort_stats": _table(
@@ -384,7 +354,7 @@ TABLES = {
         },
     ),
     "work_authors_world": _table(
-        "Author and work, for the copied world. Present only when the database was built with world=all. An author baseline needs it.",
+        "Author and work, for the copied world. Present only when the database was built with world=all. A comparison by author needs it.",
         "author_id, work_id",
         "OAM.",
         {
@@ -403,7 +373,7 @@ TABLES = {
         },
     ),
     "author_orcid": _table(
-        "ORCID of an author. Present only when the database was built with world=all. oar.baseline(author=) takes an author id; join this table yourself to start from an ORCID.",
+        "ORCID of an author. Present only when the database was built with world=all. Join it to author_id to start from an ORCID.",
         "orcid",
         "OAM.",
         {

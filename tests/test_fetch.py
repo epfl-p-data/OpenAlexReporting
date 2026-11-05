@@ -53,25 +53,3 @@ def test_batches_cache_and_refetch_truncated_authorships(tmp_path):
     again = fetch.fetch_works([1, 2, 3, 999], transport=api, workers=1)
     assert again["requests"] == 0
     assert again["cached"] == 4
-
-
-def test_lineage_pages_are_cached(tmp_path):
-    config.set_data_dir(tmp_path)
-
-    class Institutions:
-        def __init__(self):
-            self.calls = 0
-
-        def get_json(self, url, params):
-            self.calls += 1
-            return {
-                "results": [{"id": "https://openalex.org/I100"},
-                            {"id": "https://openalex.org/I101"}],
-                "meta": {"next_cursor": None},
-            }
-
-    api = Institutions()
-    rows = fetch.fetch_lineage(["I100"], transport=api)
-    assert rows == [(100, 100), (101, 100)]
-    fetch.fetch_lineage(["I100"], transport=api)
-    assert api.calls == 1

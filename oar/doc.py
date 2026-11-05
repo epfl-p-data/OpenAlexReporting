@@ -1,26 +1,51 @@
 """The markdown file that sits next to a database and explains how to query it.
 
-``oar.build`` writes it. ``oar.doc()`` writes it again for the current database.
-The text is ``doc_template.md``, the same for every database. This module only
-fills its ``{{placeholders}}``: the table descriptions come from ``oar.schema``
-and the numbers from the file, so they match the database they describe.
+``oar.build`` writes it. ``oar.doc(path)`` writes it again. The text is
+``doc_template.md``, the same for every database. This module fills its
+``{{placeholders}}`` and runs every SQL example, so the numbers and the result
+tables come from the file they describe.
 """
 
+import json
+import numbers
 import re
 from pathlib import Path
 
 import duckdb
 
-from . import config
+from .ids import numeric_id
 from .schema import TABLES
 
 TEMPLATE = Path(__file__).with_name("doc_template.md")
+_SQL_BLOCK = re.compile(r"```sql\n(.*?)```", re.DOTALL)
+_SHOWN_ROWS = 12
 
 
-def doc(path=None):
-    """Write the markdown for a database and return its path. Defaults to the current one."""
-    target = Path(path) if path else config.current_db()
-    return write_doc(target)
+def doc(path):
+    """Write the markdown for a database and return its path."""
+    if not path:
+        raise TypeError("doc() needs the database path")
+    return write_doc(Path(path))
+
+
+def examples(template=None):
+    """``{title: sql}`` for every example in the guide template.
+
+    Each example is one statement and starts with a ``-- Title`` line. The
+    build runs these, and a statement that fails stops the build.
+    """
+    text = TEMPLATE.read_text() if template is None else template
+    found = {}
+    for match in _SQL_BLOCK.finditer(text):
+        raw = match.group(1).strip("\n")
+        title, _statement = _split(raw)
+        if title in found:
+            raise RuntimeError(f"two examples are titled {title!r}")
+        found[title] = raw
+    return found
+
+
+doc.examples = examples
 
 
 def write_doc(path):
@@ -39,10 +64,15 @@ def write_doc(path):
 
 def _render(con, path):
     info = _row(con, "SELECT * FROM build_info")
+    n_works = info["n_resolved"]
+    n_scored = _scored(con)
     values = {
         "title": path.name,
         "duckdb_version": ".".join(duckdb.__version__.split(".")[:2]),
-        "selection": info["selection"],
+        "selection": _selection_label(con, info["selection"]),
+        "works_summary": f"{n_works:,} works, {n_scored:,} of them scored.",
+        "scored_share": f"{100 * n_scored / n_works:.0f}%" if n_works else "none",
+        "world_summary": _world_summary(con, info["world"]),
         "oam_version": info["oam_version"] or "",
         "snapshot": info["snapshot"],
         "fetched_from": _when(info["fetched_from"]),
@@ -53,13 +83,92 @@ def _render(con, path):
         "scope_counts": _scope_counts(con),
         "scope_reasons": _scope_reasons(con),
         "scope_types": _scope_types(con),
-        "reference_values": _overall(con) + "\n\n" + _by_year(con, info["snapshot"]),
         "tables": "\n\n".join(
             block for name, spec in TABLES.items() if (block := _table_block(con, name, spec))
         ),
         "world_note": _missing_note(con),
     }
-    return _fill(TEMPLATE.read_text(), values)
+    return _run_examples(_fill(TEMPLATE.read_text(), values), con)
+
+
+def _run_examples(text, con):
+    def replace(match):
+        raw = match.group(1).strip("\n")
+        title, statement = _split(raw)
+        try:
+            relation = con.execute(statement)
+        except duckdb.Error as exc:
+            raise RuntimeError(f"example {title!r} failed: {exc}") from exc
+        columns = [item[0] for item in relation.description]
+        rows = relation.fetchall()
+        table = _result_table(columns, rows[:_SHOWN_ROWS])
+        if not rows:
+            note = "\n\n0 rows"
+        elif len(rows) > _SHOWN_ROWS:
+            note = f"\n\nfirst {_SHOWN_ROWS} of {len(rows):,} rows"
+        else:
+            note = ""
+        return f"```sql\n{raw}\n```\n\n{table}{note}"
+
+    return _SQL_BLOCK.sub(replace, text)
+
+
+def _split(raw):
+    """The title and the single statement of an example."""
+    lines = raw.strip("\n").splitlines()
+    if not lines:
+        raise RuntimeError("an example is empty")
+    first = lines[0].strip()
+    if not first.startswith("-- ") or not first[3:].strip():
+        raise RuntimeError("each example starts with a title, as `-- Title` on its first line")
+    title = first[3:].strip()
+    body = "\n".join(lines[1:]).strip()
+    if body.endswith(";"):
+        body = body[:-1].rstrip()
+    if not body:
+        raise RuntimeError(f"example {title!r} has no query")
+    if ";" in body:
+        raise RuntimeError(f"example {title!r} holds more than one statement")
+    return title, body
+
+
+def _result_table(columns, rows):
+    align = []
+    for index, _name in enumerate(columns):
+        values = [row[index] for row in rows if row[index] is not None]
+        numeric = bool(values) and all(_is_number(value) for value in values)
+        align.append("r" if numeric else "l")
+    rule = "|".join("---:" if side == "r" else "---" for side in align)
+    lines = ["| " + " | ".join(columns) + " |", f"|{rule}|"]
+    for row in rows:
+        cells = [_cell(value, column) for value, column in zip(row, columns)]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def _is_number(value):
+    return isinstance(value, numbers.Real) and not isinstance(value, bool)
+
+
+def _cell(value, column):
+    if value is None:
+        return "—"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, numbers.Integral):
+        if _plain_integer(column):
+            return str(int(value))
+        return f"{int(value):,}"
+    if isinstance(value, numbers.Real):
+        if value != value:
+            return "—"
+        return f"{float(value):,.2f}"
+    return str(value).replace("|", "\\|").replace("\n", " ")
+
+
+def _plain_integer(column):
+    """Years and ids are labels. A thousands separator makes 2020 read as 2,020."""
+    return column == "year" or column.endswith("_year") or column.endswith("_id")
 
 
 def _fill(template, values):
@@ -99,11 +208,63 @@ def _analysis(info):
 
 def _counts(con, info):
     return (
-        f"Works in the selection: {info['n_resolved']:,}. "
-        f"Scored works, `count(ncs)`: {_scored(con):,}. "
-        f"Cohort changed since the snapshot: {info['n_cohort_changed']:,}. "
-        f"Missing from the API: {info['n_missing']:,}."
+        f"Since the snapshot, OpenAlex changed the year, subfield or venue kind of "
+        f"{info['n_cohort_changed']:,} works; they keep the snapshot's values. "
+        f"{info['n_missing']:,} works are gone from the API and keep only what OAM has."
     )
+
+
+_NAMED = {
+    "institution": ("I", "dim_institutions", "institution_id"),
+    "funder": ("F", "dim_funders", "funder_id"),
+    "source": ("S", "dim_sources", "source_id"),
+}
+
+
+def _selection_label(con, selection):
+    """`École Polytechnique Fédérale de Lausanne (I5124864)` rather than the JSON."""
+    try:
+        parsed = json.loads(selection)
+    except (TypeError, ValueError):
+        return str(selection)
+    parts = []
+    for key, value in parsed.items():
+        items = value if isinstance(value, list) else [value]
+        if key in _NAMED:
+            letter, table, column = _NAMED[key]
+            for item in items:
+                number = numeric_id(item, letter=letter)
+                name = None
+                if number is not None:
+                    row = con.execute(
+                        f"SELECT display_name FROM {table} WHERE {column} = ?", [number]
+                    ).fetchone()
+                    name = row[0] if row else None
+                code = f"{letter}{number}" if number is not None else str(item)
+                parts.append(f"{name} ({code})" if name else f"{key} {code}")
+        elif key == "doi":
+            parts.append(f"{len(items):,} DOIs")
+        else:
+            shown = ", ".join(str(item) for item in items)
+            parts.append(f"{key} {shown}")
+    return "; ".join(parts) or "every work"
+
+
+def _world_summary(con, world):
+    if world == "none":
+        return (
+            "Nothing else. This file was built with world=None, so it cannot compare "
+            "the selection with another university, a country or the world."
+        )
+    n = con.execute("SELECT count(*) FROM works_attrs").fetchone()[0]
+    text = (
+        f"Every other work in OpenAlex, {n:,} of them, with its year, field, "
+        "institutions and citation score, but no title or authors. That is what a "
+        "comparison with another university, a country or the world reads."
+    )
+    if world == "all":
+        text += " Their authors, DOIs and ORCIDs are here too, so a researcher can be compared."
+    return text
 
 
 def _links_sentence(info):
@@ -168,52 +329,6 @@ def _scope_types(con):
     return _table(("Type", "Works"), [(f"`{kind}`", f"{n:,}") for kind, n in rows])
 
 
-def _overall(con):
-    row = con.execute("""
-        SELECT P_all, P_scored,
-               round(MNCS_full, 2) AS mncs,
-               round(PP_top10_full, 2) AS pp_top10
-        FROM indicators_overall()
-    """).fetchone()
-    return (
-        f"Overall: {row[0]:,} papers, {row[1]:,} scored, "
-        f"MNCS {_num(row[2])}, PPtop10 {_num(row[3], '%')}."
-    )
-
-
-def _by_year(con, snapshot):
-    rows = con.execute("""
-        SELECT publication_year, P_all, P_scored,
-               round(MNCS_full, 2), round(PP_top10_full, 2)
-        FROM indicators_by_year()
-        ORDER BY publication_year
-    """).fetchall()
-    last = int(str(snapshot)[:4]) if snapshot else None
-    dated = [r for r in rows if r[0] is not None and (last is None or r[0] <= last)]
-    odd = sum(r[1] for r in rows if r not in dated)
-    # The last 12 years, which is what a report quotes.
-    shown = dated[-12:]
-    text = _table(
-        ("Year", "Papers", "Scored", "MNCS", "PPtop10"),
-        [(str(year), f"{papers:,}", f"{scored:,}", _num(mncs), _num(top, "%"))
-         for year, papers, scored, mncs, top in shown],
-        align="lrrrr",
-    )
-    notes = []
-    if len(dated) > len(shown):
-        notes.append(f"Earlier years are in `indicators_by_year()`, {len(dated)} years in total.")
-    if odd:
-        notes.append(
-            f"{odd:,} works have no publication year or one after the snapshot; "
-            "they count in `P_all` and are left out of this table."
-        )
-    return text + ("\n\n" + " ".join(notes) if notes else "")
-
-
-def _num(value, suffix=""):
-    return "—" if value is None else f"{value}{suffix}"
-
-
 def _pct(n, total):
     share = f" ({100 * n / total:.1f}%)" if total else ""
     return f"{n:,}{share}"
@@ -221,7 +336,7 @@ def _pct(n, total):
 
 def _table(header, rows, align=None):
     align = align or "l" + "r" * (len(header) - 1)
-    rule = "|".join("---:" if a == "r" else "---" for a in align)
+    rule = "|".join("---:" if side == "r" else "---" for side in align)
     lines = ["| " + " | ".join(header) + " |", f"|{rule}|"]
     lines += ["| " + " | ".join(row) + " |" for row in rows]
     return "\n".join(lines)
@@ -256,6 +371,7 @@ def _table_block(con, name, spec):
 
 
 def _missing_note(con):
+    notes = []
     found = {
         row[0]
         for row in con.execute("""
@@ -266,9 +382,14 @@ def _missing_note(con):
     absent = [name for name in ("work_authors_world", "work_doi", "author_orcid")
               if name not in found]
     if not absent:
-        return "Author, DOI and ORCID world tables are included, because this database was built with world=all."
-    return (
-        "Not in this file: " + ", ".join(f"`{name}`" for name in absent) + ". "
-        "They are copied only when the database is built with world=all, "
-        "which is what an author or ORCID baseline needs."
-    )
+        notes.append(
+            "Author, DOI and ORCID world tables are included, because this database "
+            "was built with world=all."
+        )
+    else:
+        notes.append(
+            "Not in this file: " + ", ".join(f"`{name}`" for name in absent) + ". "
+            "They are copied only when the database is built with world=all, "
+            "which is what a query about an author or an ORCID needs."
+        )
+    return "\n\n".join(notes)

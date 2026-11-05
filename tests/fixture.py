@@ -2,14 +2,13 @@
 
 Work 5 is in the selection but absent from the API. Work 9 and work 10 are in
 the world and not in the selection. Work 4 sits in a cohort too small to score.
+Institution 101 is a lab OpenAlex lists on its own.
 """
 
 import duckdb
 
 from oar import fetch
 
-# institution 100 is the entity. 101 is one of its labs.
-LINEAGE = [(100, 100), (101, 100)]
 ENTITY_IDS = [1, 2, 3, 4, 5]
 
 
