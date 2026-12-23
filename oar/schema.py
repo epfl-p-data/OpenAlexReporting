@@ -381,6 +381,39 @@ TABLES = {
             "author_id": "Author id.",
         },
     ),
+    "dim_units": _table(
+        "One row per unit of the organisation, such as a school, an institute or a lab. Present only when unit files were given.",
+        "unit_id",
+        "The units file.",
+        {
+            "unit_id": "Unit id, as the file gives it.",
+            "name": "Unit name.",
+            "level": "Kind of unit, in the organisation's own words. Null when the file has none.",
+            "parent_id": "The unit directly above, a unit_id. Null at the top, or when the file does not say. It never loops.",
+        },
+    ),
+    "work_units": _table(
+        "One row per selected work and unit. A work of a lab is also a row for every unit above the lab, so the rows of one unit are its works with everything below it, each work once. A work can be in several units: never add up units. Present only when unit files were given.",
+        "unit_id, work_id",
+        "The work-unit file, matched by OpenAlex id, then by DOI, and carried up dim_units.parent_id. When several works share a DOI, one is kept, in scope if possible.",
+        {
+            "unit_id": "Unit id. The name is dim_units.name.",
+            "work_id": "Work id.",
+            "is_direct": "True when the file gives the work to this unit itself. False when it comes only from a unit below.",
+        },
+    ),
+    "work_units_unmatched": _table(
+        "One row of the work-unit file that matches no selected work. Present only when unit files were given.",
+        "none. A row can lack both identifiers",
+        "The work-unit file.",
+        {
+            "unit_id": "Unit id.",
+            "doi": "DOI from the file, without the resolver prefix, lowercased.",
+            "openalex_id": "OpenAlex work id from the file, as a number.",
+            "reason": "not_in_selection, not_in_openalex, no_identifier or not_found.",
+            "work_id": "The OpenAlex work, when OpenAlex has it outside the selection. It joins to works_attrs and work_metrics, not to works.",
+        },
+    ),
 }
 
 

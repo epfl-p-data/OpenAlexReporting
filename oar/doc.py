@@ -15,8 +15,11 @@ import duckdb
 
 from .ids import numeric_id
 from .schema import TABLES
+from .units import summary
 
 TEMPLATE = Path(__file__).with_name("doc_template.md")
+# Inserted in the guide of a database that has units, and only there.
+UNITS_TEMPLATE = Path(__file__).with_name("doc_units.md")
 _SQL_BLOCK = re.compile(r"```sql\n(.*?)```", re.DOTALL)
 _SHOWN_ROWS = 12
 
@@ -28,13 +31,19 @@ def doc(path):
     return write_doc(Path(path))
 
 
-def examples(template=None):
+def examples(template=None, units=False):
     """``{title: sql}`` for every example in the guide template.
 
     Each example is one statement and starts with a ``-- Title`` line. The
     build runs these, and a statement that fails stops the build.
+
+    units  also return the examples of the Units section, which a guide has
+           only when its database was given unit files.
+           Two of them name one unit, written ``{{unit_id}}``.
     """
     text = TEMPLATE.read_text() if template is None else template
+    if units:
+        text += UNITS_TEMPLATE.read_text()
     found = {}
     for match in _SQL_BLOCK.finditer(text):
         raw = match.group(1).strip("\n")
@@ -87,8 +96,53 @@ def _render(con, path):
             block for name, spec in TABLES.items() if (block := _table_block(con, name, spec))
         ),
         "world_note": _missing_note(con),
+        **_units(con),
     }
-    return _run_examples(_fill(TEMPLATE.read_text(), values), con)
+    return _run_examples(_fill(TEMPLATE, values), con)
+
+
+def _units(con):
+    """The parts of the guide about units. Without units it reads as if they did not exist."""
+    if not _has_table(con, "dim_units"):
+        return {
+            "units": "",
+            "units_inside": "",
+            "units_limit": "- A breakdown by school or lab. OpenAlex knows few sub-units of a university.",
+        }
+    n_units = con.execute("SELECT count(*) FROM dim_units").fetchone()[0]
+    return {
+        "units": _fill(UNITS_TEMPLATE, {
+            "n_units": f"{n_units:,}",
+            "match_counts": _unit_matches(con),
+            "unit_id": _example_unit(con).replace("'", "''"),
+        }),
+        "units_inside": "- The organisation's own units, such as schools and labs, and the works of each. See [Units](#units).\n",
+        "units_limit": "- Anything about a unit beyond the works its files list and OpenAlex attributes to the selection. See [Units](#units).",
+    }
+
+
+def _unit_matches(con):
+    matched, reasons = summary(con)
+    total = matched + sum(rows for _reason, rows, _publications in reasons)
+    works = con.execute(
+        "SELECT count(DISTINCT work_id) FROM work_units WHERE is_direct"
+    ).fetchone()[0]
+    rows = [("Matched to a work of the selection", _pct(matched, total), f"{works:,}")]
+    rows += [(f"`{reason}`", _pct(n, total), f"{publications:,}" if publications else "—")
+             for reason, n, publications in reasons]
+    return _table(("Rows of the file", "Count", "Distinct publications"), rows)
+
+
+def _example_unit(con):
+    """The unit with the most works, for the example that looks at one unit."""
+    row = con.execute("""
+        SELECT unit_id FROM work_units
+        WHERE NOT contains(unit_id, ';')
+        GROUP BY unit_id
+        ORDER BY count(*) DESC, unit_id
+        LIMIT 1
+    """).fetchone()
+    return row[0] if row else ""
 
 
 def _run_examples(text, con):
@@ -171,11 +225,12 @@ def _plain_integer(column):
     return column == "year" or column.endswith("_year") or column.endswith("_id")
 
 
-def _fill(template, values):
+def _fill(path, values):
+    template = path.read_text()
     names = set(re.findall(r"\{\{(\w+)\}\}", template))
     if names != set(values):
         raise RuntimeError(
-            f"{TEMPLATE.name} and doc.py disagree on placeholders: "
+            f"{path.name} and doc.py disagree on placeholders: "
             f"unfilled {sorted(names - set(values))}, unused {sorted(set(values) - names)}"
         )
     return re.sub(r"\{\{(\w+)\}\}", lambda m: str(values[m.group(1)]), template)
@@ -342,12 +397,15 @@ def _table(header, rows, align=None):
     return "\n".join(lines)
 
 
-def _table_block(con, name, spec):
-    found = con.execute("""
+def _has_table(con, name):
+    return bool(con.execute("""
         SELECT count(*) FROM information_schema.tables
         WHERE table_schema = 'main' AND table_name = ?
-    """, [name]).fetchone()[0]
-    if not found:
+    """, [name]).fetchone()[0])
+
+
+def _table_block(con, name, spec):
+    if not _has_table(con, name):
         return ""
     count = con.execute(f'SELECT count(*) FROM "{name}"').fetchone()[0]
     columns = con.execute("""

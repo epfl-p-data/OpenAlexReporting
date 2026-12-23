@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+`oar.build(units=..., work_units=...)` adds an organisation's own units, such as schools, institutes and labs, from two CSV files: the units with their hierarchy, and the DOI or OpenAlex id of each publication of a unit. `oar.add_units(path, units, work_units)` does the same on a database that is already built, without fetching or rebuilding anything.
+
+The database gains `dim_units`, `work_units` and `work_units_unmatched`. A work of a lab is also a row of every unit above it, flagged `is_direct = false`, so a unit's total is one filter and counts each work once. Publications that match no work of the selection are kept with a reason, and written to `<stem>-units-unmatched.csv`. The guide gains a Units section with five queries. `oar.doc.examples(units=True)` returns them too.
+
+Without the two files nothing changes: the same tables and the same guide.
+
 ## 0.2.0
 
 The database is queried with SQL. The guide next to the file holds the examples, and the build runs each one and prints its result. `oar.indicators`, `oar.baseline`, `oar.partners`, `oar.works`, `oar.connect`, `oar.status` and the stored macros are gone.

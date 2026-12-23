@@ -15,7 +15,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from . import config, fetch, flatten
+from . import config, fetch, flatten, units as unit_files
 from .oamdata import edges_installed, parquet_glob, resolve_ids, snapshot_info
 
 _DIMS = ("dim_topics", "dim_institutions", "dim_sources", "dim_funders")
@@ -57,7 +57,8 @@ _API_RENAMES = {
 }
 
 
-def build(name=None, world="ids", details=True, refresh=False, **selection):
+def build(name=None, world="ids", details=True, refresh=False,
+          units=None, work_units=None, **selection):
     """Build a database for one selection and return its path.
 
     The selection is anything ``oam.resolve`` accepts: ``institution=``,
@@ -71,15 +72,24 @@ def build(name=None, world="ids", details=True, refresh=False, **selection):
     details   fetch titles, authors and affiliations from the API. False leaves
               those out and builds from OAM alone.
     refresh   ignore the cache and an existing database and build again.
+    units, work_units
+              two optional CSV files, given together: the organisation's units,
+              and which publication belongs to which. See ``oar.add_units``,
+              which adds them to a database that is already built.
     """
     if world not in ("ids", "all", None):
         raise ValueError("world must be 'ids', 'all' or None")
+    files = None
+    if units is not None or work_units is not None:
+        files = unit_files.read_units(units, work_units)
     _require_links()
     info = snapshot_info()
     _warn_if_stale(info["snapshot"])
     dest = config.DATA_DIR / _filename(name, selection, info["snapshot"])
     if dest.is_file() and not refresh and _same(dest, selection, info, world, details):
         print(f"already built: {dest}")
+        if files is not None:
+            unit_files.attach_to(dest, files)
         from .doc import write_doc
         write_doc(dest)
         return dest
@@ -96,6 +106,8 @@ def build(name=None, world="ids", details=True, refresh=False, **selection):
 
     started = time.time()
     path = _assemble(dest, ids, info, selection, name, world, details, stats)
+    if files is not None:
+        unit_files.attach_to(path, files)
     _report(path, info["snapshot"])
     print(f"built in {time.time() - started:,.0f}s: {path}")
     from .doc import write_doc

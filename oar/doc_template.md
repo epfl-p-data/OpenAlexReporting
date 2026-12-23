@@ -11,7 +11,7 @@ What is inside:
 - The selection's works, with their full record: title, abstract, authors, affiliations, funders, open access, topics.
 - {{world_summary}}
 - The citations the selection received and the references it made. Citations between other works are not stored.
-
+{{units_inside}}
 How to use it:
 
 - With an AI assistant: give it this file and access to the database, and ask in plain words. Ask it to show the query it ran.
@@ -31,7 +31,7 @@ Say these when you quote a number:
 What it cannot answer:
 
 - Journal impact factors. They are not computed, in line with DORA.
-- A breakdown by school or lab. OpenAlex knows few sub-units of a university.
+{{units_limit}}
 - Titles or authors of other universities' papers, and citations between them.
 - Another citation window or self-citation rule. {{analysis}}
 
@@ -469,7 +469,7 @@ WHERE m.ncs IS NOT NULL
 ORDER BY m.citations DESC, m.work_id;
 ```
 
-## Tables
+{{units}}## Tables
 
 {{tables}}
 

@@ -49,6 +49,20 @@ The guide opens with one page for the people who will read the numbers: what the
 
 [An EPFL guide](docs/example-epfl.md) is a full example of that file.
 
+## Schools, institutes and labs
+
+OpenAlex knows few units inside a university. If you know which publication belongs to which unit, two CSV files add that breakdown: `units.csv` lists the units and their hierarchy, and `work_units.csv` gives a DOI or an OpenAlex id for each publication of a unit.
+
+```python
+oar.build(name="epfl", institution="I5124864",
+          units="units.csv", work_units="work_units.csv")
+
+# or on a database that is already built, in about a minute
+oar.add_units("output/epfl-2026-10-14.duckdb", "units.csv", "work_units.csv")
+```
+
+The database gains `dim_units` and `work_units`, and the guide a Units section with its own queries. A lab's works also count for the institute and the school above it, each work once. The publications that match no work of the selection are written to a CSV file with the reason. Both files are optional: without them nothing changes. [Units](docs/units.md) has the columns and the rules.
+
 ## A query
 
 Scored papers, the mean normalised citation score and the top-10% share. EPFL, 2021 to 2024, from the snapshot of 14 October 2026:
