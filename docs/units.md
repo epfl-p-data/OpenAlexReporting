@@ -54,22 +54,50 @@ Or on a database that is already built, which takes about a minute and fetches n
 oar.add_units("output/myuni-2026-10-14.duckdb", "units.csv", "work_units.csv")
 ```
 
-`oar.add_units` replaces the units the database had. Nothing else in the file changes. A rebuild, for a new snapshot or a new OAR version, starts from nothing: pass the two files to `oar.build` again, or call `oar.add_units` after it.
+`oar.add_units` replaces the units the database had. Run it where the OAM snapshot is installed, so that DOIs outside the selection are found. Nothing else in the file changes. A rebuild, for a new snapshot or a new OAR version, starts from nothing: pass the two files to `oar.build` again, or call `oar.add_units` after it.
 
 The files are checked before anything is built. The build stops, with the values at fault, when a `unit_id` is repeated or has no name, when a `parent_id` or a `unit_id` of `work_units.csv` is not a unit, when a unit is its own ancestor, or when an `openalex_id` is not a work id.
 
+## Two definitions of your output
+
+With units, the database has two answers to "which works are ours", and they are not the same set.
+
+| | The selection | Your files |
+|---|---|---|
+| Who decides | OpenAlex: the works whose affiliations it attributes to the selection | You: the works your files give to a unit |
+| Tables | `works`, `entity_works` | `work_units` |
+| What it misses | Works OpenAlex attributes to another institution, or to none | Works your files do not list, and works OpenAlex does not have |
+
+A publication your files list is counted for its unit even when OpenAlex does not attribute it to the selection. It is flagged `in_selection = false` in `work_units`. Its year, type, open access, institutions and score come from the world tables. Its title, authors and funders are not in the database, because only the selection is fetched from the API.
+
+So a unit's figure and the selection's figure follow different definitions, and the totals differ. That is expected. What matters is to say which one a figure uses:
+
+- A figure about the whole organisation uses the selection.
+- A figure about a unit uses your files, every work they list.
+- Add `AND in_selection` to a unit's query to keep only the works OpenAlex also attributes to the selection, for instance to set a unit beside the organisation's total.
+
+The guide says this on its first page, gives the count of works under each definition, and shows one unit both ways.
+
+A database built with `world=None` holds nothing about a work outside the selection. There such a publication is reported and not counted.
+
 ## How a publication is matched
 
-A row matches when its OpenAlex id is a work of the selection, or else when its DOI is. OpenAlex sometimes has two works with one DOI, a stray copy of the same paper. The row then takes one of them, the one in OAM's scope if there is one, so the paper counts once.
+A row matches a work by its OpenAlex id, or else by its DOI, and a work of the selection first. OpenAlex sometimes has two works with one DOI, a stray copy of the same paper. The row then takes one of them, the one in OAM's scope if there is one, so the paper counts once.
 
-A row that does not match is left out of `work_units`, kept in `work_units_unmatched`, and written to `<database>-units-unmatched.csv` beside the database with the columns it came with and two more, `reason` and `found_openalex_id`:
+Finding a DOI outside the selection needs OpenAlex's full list of DOIs. The build has it. `oar.add_units` has it when the OAM snapshot the database was built from is still installed, or when the database was built with `world="all"`. Otherwise it warns, and those DOIs are reported as `not_found`.
+
+Two CSV files are written beside the database, with the columns the rows came with and two more, `reason` and `found_openalex_id`:
+
+- `<database>-units-outside.csv`: the rows matched to a work outside the selection. This is the list to look at when your total and OpenAlex's differ.
+- `<database>-units-unmatched.csv`: the rows that could not be used. They are also in the table `work_units_unmatched`, and in no figure.
 
 | `reason` | Meaning |
 |---|---|
-| `not_in_selection` | OpenAlex has the publication and does not attribute it to the selection: it records another affiliation, or none. `found_openalex_id` is that work. |
+| `outside_selection` | In the first file. OpenAlex has the publication and records another affiliation on it, or none. It counts for its unit. |
 | `not_in_openalex` | The snapshot has no work with that DOI or id. |
 | `no_identifier` | The row has neither a DOI nor an OpenAlex id. |
-| `not_found` | No work of the selection has that DOI or id, and the rest of OpenAlex could not be checked: the database was not built with `world="all"`, and the OAM snapshot it came from is no longer installed. |
+| `not_found` | No work of the selection has that DOI or id, and the rest of OpenAlex could not be checked. |
+| `not_in_selection` | Only with `world=None`: OpenAlex has the work outside the selection, and the database holds nothing about it. |
 
 ## A publication without a DOI
 
@@ -82,25 +110,27 @@ A row with neither identifier is not guessed from its title. It is reported as `
 | Table | Rows |
 |---|---|
 | `dim_units` | The units, as the file gives them. |
-| `work_units` | One row per work and unit. A work of a lab is also a row of every unit above the lab, with `is_direct` false. |
-| `work_units_unmatched` | The rows that matched no work of the selection. |
+| `work_units` | One row per work and unit. A work of a lab is also a row of every unit above the lab, with `is_direct` false. `in_selection` is false for a work OpenAlex does not attribute to the selection. |
+| `work_units_unmatched` | The rows that could not be used. |
 
 The rows of one unit are its works with everything below it, each work once:
 
 ```sql
-SELECT count(*) AS works, count(m.ncs) AS scored,
+SELECT count(*) AS works,
+       count(*) FILTER (WHERE NOT wu.in_selection) AS outside_selection,
+       count(m.ncs) AS scored,
        avg(m.ncs) AS mncs, 100 * avg(m.is_in_top_10_percent::INT) AS pp_top10
 FROM work_units wu
 LEFT JOIN work_metrics m USING (work_id)
 WHERE wu.unit_id = 'MECH';
 ```
 
-A work can be in several units, so the figures of several units never add up. To take units together, filter them, then count `DISTINCT work_id`.
+A work can be in several units, so the figures of several units never add up. To take units together, filter them, then count `DISTINCT work_id`. Take the year from `works_attrs`, which has every work of `work_units`; `works` has only those of the selection.
 
-The guide of the database gains a Units section: how many rows matched, the rules above, and five queries with their results, among them every unit with its scores, one unit by year, and how much of each year the files cover.
+The guide of the database gains a Units section: the two definitions, how many rows matched, the rules above, and eight queries with their results, among them the works under each definition, every unit with its scores, one unit by year, and who OpenAlex attributes the outside works to.
 
 ## Reading the result
 
 - The breakdown is as complete as your files. A year your repository barely covers looks like a year with fewer papers.
-- Only works OpenAlex attributes to the selection count. A paper your files give to a lab and OpenAlex gives to nobody is in the unmatched report, not in the lab's figures.
+- The works of all units together are not the organisation's total under either definition.
 - With a few dozen papers, one highly cited paper moves an average. Take several years together and do not rank small units.

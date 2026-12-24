@@ -61,7 +61,9 @@ oar.build(name="epfl", institution="I5124864",
 oar.add_units("output/epfl-2026-10-14.duckdb", "units.csv", "work_units.csv")
 ```
 
-The database gains `dim_units` and `work_units`, and the guide a Units section with its own queries. A lab's works also count for the institute and the school above it, each work once. The publications that match no work of the selection are written to a CSV file with the reason. Both files are optional: without them nothing changes. [Units](docs/units.md) has the columns and the rules.
+The database gains `dim_units` and `work_units`, and the guide a Units section with its own queries. A lab's works also count for the institute and the school above it, each work once.
+
+Your files are a second definition of your output, beside OpenAlex's. A publication they list counts for its unit even when OpenAlex does not attribute it to the institution; it is flagged `in_selection = false`, and listed in a CSV file. The guide counts the works under each definition and says which one each query uses. The publications OpenAlex does not have are written to another CSV file with the reason. Both files are optional: without them nothing changes. [Units](docs/units.md) has the columns and the rules.
 
 ## A query
 

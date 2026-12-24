@@ -37,7 +37,7 @@ The selection is passed through to `oam.resolve`. Arguments are combined with AN
 
 7. **File.** Entity tables, the copied world tables and `build_info`. The file is written under a temporary name and renamed when the load has finished. A markdown file with the same stem is written beside it, generated from the finished file: every example query is run and its first rows are written under it. `oar.doc(path)` writes that file again.
 
-8. **Units.** Only when `units=` and `work_units=` are given. The two files are read and checked before step 1, so a wrong file stops the build before it starts. Here their publications are matched to the selection, `dim_units`, `work_units` and `work_units_unmatched` are written, and the unmatched rows go to `<stem>-units-unmatched.csv`.
+8. **Units.** Only when `units=` and `work_units=` are given. The two files are read and checked before step 1, so a wrong file stops the build before it starts. Here their publications are matched to OpenAlex works, of the selection first, and `dim_units`, `work_units` and `work_units_unmatched` are written. A publication OpenAlex does not attribute to the selection is kept and flagged, unless `world=None`. Those rows go to `<stem>-units-outside.csv`, and the rows that could not be used to `<stem>-units-unmatched.csv`.
 
 9. **Report.** Works resolved, works scored (`count(ncs)`), the share whose cohort changed, the share missing from the API, the number of API requests, and how many citations were received.
 

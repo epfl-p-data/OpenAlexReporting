@@ -393,25 +393,26 @@ TABLES = {
         },
     ),
     "work_units": _table(
-        "One row per selected work and unit. A work of a lab is also a row for every unit above the lab, so the rows of one unit are its works with everything below it, each work once. A work can be in several units: never add up units. Present only when unit files were given.",
+        "One row per work and unit, from the organisation's own files. This is a second definition of the organisation's output, beside the selection: it also holds works OpenAlex does not attribute to the selection, flagged in_selection = false, and it lacks the selected works the files do not list. A work of a lab is also a row for every unit above the lab, so the rows of one unit are its works with everything below it, each work once. A work can be in several units: never add up units. Present only when unit files were given.",
         "unit_id, work_id",
-        "The work-unit file, matched by OpenAlex id, then by DOI, and carried up dim_units.parent_id. When several works share a DOI, one is kept, in scope if possible.",
+        "The work-unit file, matched by OpenAlex id, then by DOI, and carried up dim_units.parent_id. When several works share a DOI, one is kept, a selected one and in scope if possible.",
         {
             "unit_id": "Unit id. The name is dim_units.name.",
-            "work_id": "Work id.",
+            "work_id": "Work id. It joins to works only when in_selection is true, and to works_attrs, work_metrics, work_collab and work_institutions always.",
             "is_direct": "True when the file gives the work to this unit itself. False when it comes only from a unit below.",
+            "in_selection": "True when OpenAlex attributes the work to the selection, so it is in works and entity_works. False for a work the files list and OpenAlex gives to another institution or to none: it has a year and a score, but no title or authors here.",
         },
     ),
     "work_units_unmatched": _table(
-        "One row of the work-unit file that matches no selected work. Present only when unit files were given.",
+        "One row of the work-unit file that could not be used. Present only when unit files were given.",
         "none. A row can lack both identifiers",
         "The work-unit file.",
         {
             "unit_id": "Unit id.",
             "doi": "DOI from the file, without the resolver prefix, lowercased.",
             "openalex_id": "OpenAlex work id from the file, as a number.",
-            "reason": "not_in_selection, not_in_openalex, no_identifier or not_found.",
-            "work_id": "The OpenAlex work, when OpenAlex has it outside the selection. It joins to works_attrs and work_metrics, not to works.",
+            "reason": "not_in_openalex, no_identifier, not_found, or not_in_selection. The last one only in a database built with world=None, which cannot describe a work outside the selection.",
+            "work_id": "The OpenAlex work, for not_in_selection.",
         },
     ),
 }

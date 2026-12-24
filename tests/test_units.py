@@ -57,6 +57,11 @@ def _works(con, unit, direct=False):
     ).fetchall()]
 
 
+def _csv(path, kind):
+    with open(path.with_name(f"{path.stem}-units-{kind}.csv"), newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
 def _examples(con, title):
     relation = con.execute(oar.doc.examples(units=True)[title].replace("{{unit_id}}", "S1"))
     columns = [item[0] for item in relation.description]
@@ -71,13 +76,17 @@ def test_build_with_units(tmp_path, monkeypatch):
     assert con.execute(
         "SELECT name, level, parent_id FROM dim_units WHERE unit_id = 'X'"
     ).fetchone() == ("Somewhere else", None, None)
-    assert _works(con, "L1") == [1, 3]
+    # Work 9 is another institution's. The file gives it to lab one, so it counts.
+    assert _works(con, "L1") == [1, 3, 9]
+    assert con.execute(
+        "SELECT unit_id, is_direct FROM work_units WHERE NOT in_selection ORDER BY 1"
+    ).fetchall() == [("L1", True), ("S1", False), ("U", False)]
     assert _works(con, "L2") == [2, 3, 5]
     assert _works(con, "X") == [4]
     # A school is its labs, each work once, although works 1 and 3 come twice.
-    assert _works(con, "S1") == [1, 2, 3, 5]
+    assert _works(con, "S1") == [1, 2, 3, 5, 9]
     assert _works(con, "S1", direct=True) == [1]
-    assert _works(con, "U") == [1, 2, 3, 5]
+    assert _works(con, "U") == [1, 2, 3, 5, 9]
     assert _works(con, "U", direct=True) == []
     assert con.execute("""
         SELECT count(*) FROM (
@@ -91,28 +100,37 @@ def test_build_with_units(tmp_path, monkeypatch):
     """).fetchall()
     assert unmatched == [
         ("L1", "10.9999/nowhere", None, "not_found", None),
-        ("L1", None, 9, "not_in_selection", 9),
         ("X", None, None, "no_identifier", None),
     ]
-    with open(path.with_name(path.stem + "-units-unmatched.csv"), newline="") as handle:
-        report = list(csv.DictReader(handle))
-    assert [row["title"] for row in report] == ["Theirs", "Nowhere", "No identifier"]
-    assert [row["reason"] for row in report] == [
-        "not_in_selection", "not_found", "no_identifier"]
-    assert report[0]["found_openalex_id"] == "W9"
+    report = _csv(path, "unmatched")
+    assert [row["title"] for row in report] == ["Nowhere", "No identifier"]
+    assert [row["reason"] for row in report] == ["not_found", "no_identifier"]
+    outside = _csv(path, "outside")
+    assert [(row["title"], row["found_openalex_id"]) for row in outside] == [("Theirs", "W9")]
 
     school = {row["unit_id"]: row for row in _examples(con, "Units")}["S1"]
-    assert school["works"] == 4
-    assert school["direct"] == 1
-    assert school["scored"] == 3
-    assert school["mncs"] == pytest.approx(7 / 3)
+    assert school["works"] == 5
+    assert school["outside_selection"] == 1
+    assert school["scored"] == 4
+    assert school["mncs"] == pytest.approx(8 / 4)
+    both = _examples(con, "One unit, both definitions")
+    assert [(row["works"], row["scored"]) for row in both] == [(5, 4), (4, 3)]
+    assert both[1]["mncs"] == pytest.approx(7 / 3)
+    definitions = {(row["in_selection"], row["in_files"]): row["works"]
+                   for row in _examples(con, "The two definitions")}
+    assert definitions == {(True, True): 5, (False, True): 1}
+    years = {row["year"]: row for row in _examples(con, "One unit by year")}
+    assert (years[2020]["works"], years[2020]["outside_selection"]) == (5, 1)
     together = _examples(con, "Several units together")[0]
-    assert together["works"] == 4
+    assert (together["works"], together["outside_selection"]) == (5, 1)
+    theirs = _examples(con, "Works of the files outside the selection")
+    assert [(row["openalex_institution"], row["works"]) for row in theirs] == [("CNRS", 1)]
     coverage = {row["year"]: row for row in _examples(con, "Works with a unit, by year")}
     assert coverage[2020]["with_unit"] == 4
     assert coverage[2021]["with_unit"] == 1
     by_unit = {row["unit_id"]: row for row in _examples(con, "Unmatched publications by unit")}
-    assert (by_unit["L1"]["matched"], by_unit["L1"]["unmatched"]) == (2, 2)
+    assert (by_unit["L1"]["matched"], by_unit["L1"]["outside_selection"],
+            by_unit["L1"]["unmatched"]) == (3, 1, 1)
 
     from oar.schema import TABLES
     for table in units.TABLES:
@@ -122,7 +140,7 @@ def test_build_with_units(tmp_path, monkeypatch):
             assert column in TABLES[table]["columns"], (table, column)
     assert con.execute("""
         SELECT comment FROM duckdb_tables() WHERE table_name = 'work_units'
-    """).fetchone()[0].startswith("One row per selected work and unit")
+    """).fetchone()[0].startswith("One row per work and unit")
 
     text = path.with_suffix(".md").read_text()
     assert "## Units" in text
@@ -130,6 +148,9 @@ def test_build_with_units(tmp_path, monkeypatch):
     assert "### work_units_unmatched" in text
     assert "WHERE wu.unit_id = 'S1'" in text
     assert "A breakdown by school or lab" not in text
+    assert "### Two definitions of the organisation's output" in text
+    assert "- Which definition of the organisation's output a figure uses" in text
+    assert "| Matched to a work OpenAlex does not attribute to the selection | 1 (" in text
     assert "{{" not in text
     blocks = re.split(r"```sql\n.*?```\n\n", text, flags=re.S)
     assert len(blocks) == len(oar.doc.examples(units=True)) + 1
@@ -156,8 +177,9 @@ def test_without_units_nothing_changes(tmp_path, monkeypatch):
     smaller = _files(tmp_path / "in2", work_units_text="doi,unit_id\n10.0000/w2,L1\n")
     oar.add_units(path, **smaller)
     con = duckdb.connect(str(path), read_only=True)
-    assert con.execute("SELECT unit_id, work_id, is_direct FROM work_units ORDER BY 1").fetchall() == [
-        ("L1", 2, True), ("S1", 2, False), ("U", 2, False)]
+    assert con.execute("""
+        SELECT unit_id, work_id, is_direct, in_selection FROM work_units ORDER BY 1
+    """).fetchall() == [("L1", 2, True, True), ("S1", 2, False, True), ("U", 2, False, True)]
     assert con.execute("SELECT count(*) FROM work_units_unmatched").fetchone()[0] == 0
     assert con.execute("SELECT count(*) FROM works").fetchone()[0] == 5
     con.close()
@@ -167,8 +189,9 @@ def test_without_units_nothing_changes(tmp_path, monkeypatch):
     assert "## Units" in path.with_suffix(".md").read_text()
 
 
-def test_the_world_tells_why_a_publication_is_unmatched(tmp_path, monkeypatch):
-    path, globs = _build(tmp_path, monkeypatch)
+@pytest.mark.parametrize("world", ["ids", None])
+def test_a_doi_outside_the_selection(tmp_path, monkeypatch, world):
+    path, globs = _build(tmp_path, monkeypatch, world=world, details=world is not None)
     folder = tmp_path / "oam" / "work_doi"
     folder.mkdir()
     duckdb.connect().execute(f"""
@@ -182,13 +205,20 @@ def test_the_world_tells_why_a_publication_is_unmatched(tmp_path, monkeypatch):
         "unit_id;doi\nL1;10.0000/w9\nL1;10.9999/nowhere\nL1;10.0000/w2\n"))
     oar.add_units(path, **files)
     con = duckdb.connect(str(path), read_only=True)
-    assert con.execute("""
+    unmatched = con.execute("""
         SELECT doi, reason, work_id FROM work_units_unmatched ORDER BY doi
-    """).fetchall() == [
-        ("10.0000/w9", "not_in_selection", 9),
-        ("10.9999/nowhere", "not_in_openalex", None),
-    ]
-    assert _works(con, "L1") == [2]
+    """).fetchall()
+    if world is None:
+        # Nothing is known of work 9 in this file, so it is reported, not counted.
+        assert unmatched == [("10.0000/w9", "not_in_selection", 9),
+                             ("10.9999/nowhere", "not_in_openalex", None)]
+        assert _works(con, "L1") == [2]
+        return
+    assert unmatched == [("10.9999/nowhere", "not_in_openalex", None)]
+    assert _works(con, "L1") == [2, 9]
+    assert con.execute(
+        "SELECT in_selection FROM work_units WHERE unit_id = 'L1' ORDER BY work_id"
+    ).fetchall() == [(True,), (False,)]
 
 
 def test_one_doi_on_two_works_is_one_paper(tmp_path, monkeypatch):

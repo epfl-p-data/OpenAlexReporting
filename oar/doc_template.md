@@ -27,7 +27,7 @@ Say these when you quote a number:
 - The percentile runs from 0 to 1, with 1 the most cited. InCites reads it the other way round.
 - Collaboration counts the institutions OpenAlex lists on a paper. A lab and its university count as two.
 - Open access, collaboration, funders and topics do not need a score, so they use every work. Say whether a figure covers all works or only scored ones.
-
+{{units_say}}
 What it cannot answer:
 
 - Journal impact factors. They are not computed, in line with DORA.
@@ -35,7 +35,7 @@ What it cannot answer:
 - Titles or authors of other universities' papers, and citations between them.
 - Another citation window or self-citation rule. {{analysis}}
 
-For an AI assistant answering from this file: show the SQL you ran and its result. Say which works a figure covers, all works, a list of types, or scored papers only, and name the snapshot. Start from the closest example and keep its rules. The sections below are the reference: where the data comes from, how papers are scored, the rules a query follows, the examples, and every table.
+For an AI assistant answering from this file: show the SQL you ran and its result. Say which works a figure covers, all works, a list of types, or scored papers only, and name the snapshot.{{units_assistant}} Start from the closest example and keep its rules. The sections below are the reference: where the data comes from, how papers are scored, the rules a query follows, the examples, and every table.
 
 ## Where the data comes from
 

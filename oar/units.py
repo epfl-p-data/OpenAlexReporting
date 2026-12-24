@@ -25,8 +25,9 @@ def add_units(path, units, work_units):
     units       CSV with unit_id and name, and optionally level and parent_id.
     work_units  CSV with unit_id, and doi or openalex_id or both.
 
-    Nothing is fetched and no score changes. The guide is written again, and
-    the rows that match no work go to ``<database stem>-units-unmatched.csv``.
+    Nothing is fetched and no score changes. The guide is written again. The
+    rows that match no work go to ``<database stem>-units-unmatched.csv``, and
+    the rows matched to a work outside the selection to ``-units-outside.csv``.
     """
     files = read_units(units, work_units)
     path = Path(path)
@@ -42,10 +43,10 @@ def attach_to(path, files):
     import duckdb
     con = duckdb.connect(str(path))
     try:
-        unmatched = attach(con, files)
+        reports = attach(con, files)
     finally:
         con.close()
-    write_unmatched(path, unmatched)
+    write_reports(path, reports)
 
 
 def read_units(units, work_units):
@@ -151,7 +152,7 @@ def _stop(path, problem, values):
 
 
 def attach(con, files):
-    """Write the unit tables in one transaction. Returns the unmatched input rows."""
+    """Write the unit tables in one transaction. Returns the rows for the two reports."""
     con.register("units_df", files["units"])
     con.register("rows_df", files["rows"])
     con.execute("BEGIN")
@@ -176,7 +177,8 @@ def attach(con, files):
             SELECT
                 a.ancestor_id AS unit_id,
                 r.work_id::BIGINT AS work_id,
-                bool_or(a.ancestor_id = r.unit_id) AS is_direct
+                bool_or(a.ancestor_id = r.unit_id) AS is_direct,
+                r.work_id IN (SELECT work_id FROM entity_works) AS in_selection
             FROM (SELECT DISTINCT unit_id, work_id FROM unit_rows WHERE reason IS NULL) r
             JOIN above a USING (unit_id)
             GROUP BY ALL
@@ -195,6 +197,10 @@ def attach(con, files):
             SELECT line, reason, work_id FROM unit_rows
             WHERE reason IS NOT NULL ORDER BY line
         """).fetchall()
+        outside = con.execute("""
+            SELECT line, work_id FROM unit_rows
+            WHERE reason IS NULL AND NOT selected ORDER BY line
+        """).fetchall()
         _report(con)
         for table in ("unit_rows", "unit_dois", "unit_ids"):
             con.execute(f"DROP TABLE {table}")
@@ -207,24 +213,40 @@ def attach(con, files):
     finally:
         con.unregister("units_df")
         con.unregister("rows_df")
-    unmatched = []
+    columns = files["columns"] + ["reason", "found_openalex_id"]
+    reports = {"unmatched": (columns, []), "outside": (columns, [])}
     for line, reason, work in found:
-        row = dict(files["links"][line])
-        row["reason"] = reason
-        row["found_openalex_id"] = None if work is None else f"W{work}"
-        unmatched.append(row)
-    return files["columns"] + ["reason", "found_openalex_id"], unmatched
+        reports["unmatched"][1].append(_report_row(files, line, reason, work))
+    for line, work in outside:
+        reports["outside"][1].append(_report_row(files, line, "outside_selection", work))
+    return reports
+
+
+def _report_row(files, line, reason, work):
+    row = dict(files["links"][line])
+    row["reason"] = reason
+    row["found_openalex_id"] = None if work is None else f"W{work}"
+    return row
 
 
 def _match(con):
     """Give every input row a work id, or the reason it has none.
 
-    A row matches when its OpenAlex id or its DOI is a work of the selection,
-    the id first. Several works can carry one DOI, usually a stray copy of the
-    same paper. The row then takes one of them, in OAM's scope if there is one,
-    so the paper is counted once.
+    A row matches a work by its OpenAlex id or its DOI, the id first, and a
+    work of the selection before any other. Several works can carry one DOI,
+    usually a stray copy of the same paper. The row then takes one of them, in
+    OAM's scope if there is one, so the paper is counted once.
+
+    A work outside the selection is kept, flagged, when the database holds the
+    world: its year and its score are there. A database built with world=None
+    could say nothing about it, so the row is reported instead.
     """
     doi_source, id_source = _world_sources(con)
+    has_world = con.execute("SELECT world <> 'none' FROM build_info").fetchone()[0]
+    if doi_source is None:
+        print("warning: OpenAlex's DOIs are not at hand, so a DOI outside the selection "
+              "is reported as not_found. They come from the database when it is built "
+              "with world='all', or from the OAM snapshot it was built from.")
     dois = ["SELECT doi, work_id FROM works WHERE doi IS NOT NULL"]
     if doi_source:
         dois.append(f"SELECT doi, work_id FROM {doi_source}")
@@ -258,9 +280,11 @@ def _match(con):
             CASE WHEN i.selected THEN i.work_id
                  WHEN d.selected THEN d.work_id
                  ELSE coalesce(i.work_id, d.work_id) END AS work_id,
+            coalesce(i.selected OR d.selected, i.selected, d.selected, false) AS selected,
             CASE
                 WHEN i.selected OR d.selected THEN NULL
                 WHEN r.doi IS NULL AND r.openalex_id IS NULL THEN 'no_identifier'
+                WHEN (i.work_id IS NOT NULL OR d.work_id IS NOT NULL) AND $world THEN NULL
                 WHEN i.work_id IS NOT NULL OR d.work_id IS NOT NULL THEN 'not_in_selection'
                 WHEN (r.doi IS NULL OR $dois) AND (r.openalex_id IS NULL OR $ids)
                     THEN 'not_in_openalex'
@@ -269,7 +293,7 @@ def _match(con):
         FROM rows_df r
         LEFT JOIN unit_ids i ON i.work_id = r.openalex_id
         LEFT JOIN unit_dois d ON d.doi = r.doi
-    """, {"dois": bool(doi_source), "ids": bool(id_source)})
+    """, {"dois": bool(doi_source), "ids": bool(id_source), "world": bool(has_world)})
 
 
 def _world_sources(con):
@@ -310,10 +334,14 @@ def _parquet(table):
 
 
 def summary(con):
-    """Matched publication-unit pairs, and the unmatched rows by reason."""
-    matched = con.execute(
-        "SELECT count(*) FROM work_units WHERE is_direct"
-    ).fetchone()[0]
+    """Matched publication-unit pairs and their works, inside the selection and
+    outside it, then the unmatched rows by reason."""
+    matched = con.execute("""
+        SELECT in_selection, count(*), count(DISTINCT work_id)
+        FROM work_units WHERE is_direct GROUP BY in_selection
+    """).fetchall()
+    matched = {inside: (pairs, works) for inside, pairs, works in matched}
+    matched = (matched.get(True, (0, 0)), matched.get(False, (0, 0)))
     reasons = con.execute("""
         SELECT reason, count(*),
                count(DISTINCT coalesce('W' || openalex_id, doi))
@@ -324,26 +352,34 @@ def summary(con):
 
 def _report(con):
     units = con.execute("SELECT count(*) FROM dim_units").fetchone()[0]
-    rows, matched, works = con.execute("""
+    rows, matched, works, outside = con.execute("""
         SELECT count(*), count(*) FILTER (WHERE reason IS NULL),
-               count(DISTINCT work_id) FILTER (WHERE reason IS NULL)
+               count(DISTINCT work_id) FILTER (WHERE reason IS NULL),
+               count(DISTINCT work_id) FILTER (WHERE reason IS NULL AND NOT selected)
         FROM unit_rows
     """).fetchone()
     share = f"{100 * matched / rows:.1f}%" if rows else "0%"
     print(f"units: {units:,}")
     print(f"publication-unit rows matched: {matched:,} of {rows:,} ({share}), "
           f"on {works:,} works")
+    print(f"  {works - outside:,} works of the selection, and {outside:,} works "
+          f"OpenAlex does not attribute to it")
     for reason, n, _publications in summary(con)[1]:
         print(f"  {reason}: {n:,} rows")
 
 
-def write_unmatched(path, unmatched):
-    """The input rows that matched nothing, with every column they came with."""
-    columns, rows = unmatched
-    dest = Path(path).with_name(Path(path).stem + "-units-unmatched.csv")
-    with open(dest, "w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns)
-        writer.writeheader()
-        writer.writerows(rows)
-    print(f"unmatched publications: {dest}")
-    return dest
+def write_reports(path, reports):
+    """Two CSV files beside the database, each with every column the rows came with:
+    the rows that matched nothing, and the rows matched outside the selection."""
+    labels = {"unmatched": "unmatched publications",
+              "outside": "publications outside the selection"}
+    written = []
+    for kind, (columns, rows) in reports.items():
+        dest = Path(path).with_name(f"{Path(path).stem}-units-{kind}.csv")
+        with open(dest, "w", newline="", encoding="utf-8") as handle:
+            writer = csv.DictWriter(handle, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"{labels[kind]}: {dest}")
+        written.append(dest)
+    return written

@@ -107,6 +107,8 @@ def _units(con):
         return {
             "units": "",
             "units_inside": "",
+            "units_say": "",
+            "units_assistant": "",
             "units_limit": "- A breakdown by school or lab. OpenAlex knows few sub-units of a university.",
         }
     n_units = con.execute("SELECT count(*) FROM dim_units").fetchone()[0]
@@ -116,18 +118,38 @@ def _units(con):
             "match_counts": _unit_matches(con),
             "unit_id": _example_unit(con).replace("'", "''"),
         }),
-        "units_inside": "- The organisation's own units, such as schools and labs, and the works of each. See [Units](#units).\n",
-        "units_limit": "- Anything about a unit beyond the works its files list and OpenAlex attributes to the selection. See [Units](#units).",
+        "units_inside": (
+            "- The organisation's own units, such as schools and labs, and the works "
+            "its files give to each. That list is a second definition of the "
+            "organisation's output: some of its works are not in the selection, and "
+            "many works of the selection are not in it. See [Units](#units).\n"
+        ),
+        "units_say": (
+            "- Which definition of the organisation's output a figure uses: the "
+            "selection, which is what OpenAlex attributes to it, or the works its own "
+            "files list, in `work_units`. The two overlap and neither contains the "
+            "other. See [Units](#units).\n"
+        ),
+        "units_limit": (
+            "- A unit beyond what the organisation's files list. A work they leave "
+            "out belongs to no unit here. See [Units](#units)."
+        ),
+        "units_assistant": (
+            " For a figure about a unit, or about the organisation as a whole, say "
+            "which definition it uses, the selection or the organisation's files, "
+            "and how many of its works are outside the selection."
+        ),
     }
 
 
 def _unit_matches(con):
-    matched, reasons = summary(con)
-    total = matched + sum(rows for _reason, rows, _publications in reasons)
-    works = con.execute(
-        "SELECT count(DISTINCT work_id) FROM work_units WHERE is_direct"
-    ).fetchone()[0]
-    rows = [("Matched to a work of the selection", _pct(matched, total), f"{works:,}")]
+    (inside, outside), reasons = summary(con)
+    total = inside[0] + outside[0] + sum(rows for _reason, rows, _publications in reasons)
+    rows = [
+        ("Matched to a work of the selection", _pct(inside[0], total), f"{inside[1]:,}"),
+        ("Matched to a work OpenAlex does not attribute to the selection",
+         _pct(outside[0], total), f"{outside[1]:,}"),
+    ]
     rows += [(f"`{reason}`", _pct(n, total), f"{publications:,}" if publications else "—")
              for reason, n, publications in reasons]
     return _table(("Rows of the file", "Count", "Distinct publications"), rows)
