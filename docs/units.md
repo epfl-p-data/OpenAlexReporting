@@ -70,7 +70,7 @@ Why two:
 
 Never count the rows of `works` without one of these filters. That is both definitions merged, which nobody uses.
 
-The guide written beside the database opens with the same table, counts the works under each definition, and shows one unit both ways. Every example in it about the selection filters on `in_selection`, so its figures are the same with or without units.
+The `AGENTS.md` written beside the database has the same table near the top, counts the works under each definition, and shows one unit both ways. Every example in it about the selection filters on `in_selection`, so its figures are the same with or without units.
 
 ## How a publication is matched
 
@@ -118,7 +118,7 @@ WHERE wu.unit_id = 'MECH';
 
 A work can be in several units, so the figures of several units never add up. To take units together, filter them, then count `DISTINCT work_id`.
 
-The guide gains a Units section: the two definitions, how many rows matched, the rules above, and ten queries with their results, among them the works under each definition, every unit with its scores, one unit by year, its most cited papers, and who OpenAlex attributes the outside works to.
+`AGENTS.md` gains a Units section: the two definitions, how many rows matched, the rules above, and ten queries with their results, among them the works under each definition, every unit with its scores, one unit by year, its most cited papers, and who OpenAlex attributes the outside works to.
 
 ## Reading the result
 

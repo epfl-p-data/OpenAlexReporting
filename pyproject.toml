@@ -44,7 +44,7 @@ test = ["pytest>=8"]
 packages = ["oar"]
 
 [tool.setuptools.package-data]
-oar = ["doc_template.md", "doc_units.md"]
+oar = ["agents_template.md", "agents_units.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

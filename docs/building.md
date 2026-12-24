@@ -37,7 +37,7 @@ The selection is passed through to `oam.resolve`. Arguments are combined with AN
 
 7. **Citation links.** The build requires OAM's edge list and stops before fetching anything when it is missing. `oam.download(edges=True)` installs it, from the `edges-<snapshot>.tar` published beside the main archive (OAM 0.5 or newer). The default Zenodo download does not, and a half-copied file does not count. The build keeps the links that touch the selection. A citing work counts only when it is in scope and not an xpack record, which is when OAM lets it count. An author self-citation is two works that share an author.
 
-8. **File.** Entity tables, the copied world tables and `build_info`. The file is written under a temporary name and renamed when the load has finished. A markdown file with the same stem is written beside it, generated from the finished file: every example query is run and its first rows are written under it. `oar.doc(path)` writes that file again.
+8. **File.** Entity tables, the copied world tables and `build_info`. The file is written under a temporary name and renamed when the load has finished. `AGENTS.md` is written beside it, generated from the finished file: every example query is run and its first rows are written under it. `oar.doc(path)` writes that file again. The build stops before it starts when the folder has an `AGENTS.md` that OAR did not write.
 
 9. **Report.** Works resolved, works scored (`count(ncs)`), the share whose cohort changed, the share missing from the API, the number of API requests, and how many citations were received.
 
@@ -54,6 +54,8 @@ The selection is passed through to `oam.resolve`. Arguments are combined with AN
 A country the size of the United States is a few million API requests. Build it with `details=False` and the counts come from the world tables alone.
 
 ## Where the files go
+
+Each database has a folder of its own, `<name>-<snapshot>/`, with the `.duckdb` file, `AGENTS.md`, and the reports on the unit files. `AGENTS.md` has a fixed name, so two databases cannot share a folder. The API cache is beside those folders and serves them all.
 
 From a checkout of this repository the default directory is `./output`. Anywhere else it is `~/oar-data`. Both are outside git. `oar.set_data_dir(path)` changes it for the rest of the process, and `OAR_DATA_DIR` changes the default.
 

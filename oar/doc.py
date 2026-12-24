@@ -1,7 +1,9 @@
-"""The markdown file that sits next to a database and explains how to query it.
+"""The ``AGENTS.md`` that sits next to a database and explains how to query it.
 
-``oar.build`` writes it. ``oar.doc(path)`` writes it again. The text is
-``doc_template.md``, the same for every database. This module fills its
+An AI assistant opened in that folder reads a file of that name by itself, in
+every session, so the text is kept short. ``oar.build`` writes it, and
+``oar.doc(path)`` writes it again. The text is ``agents_template.md``, the same
+for every database. This module fills its
 ``{{placeholders}}`` and runs every SQL example, so the numbers and the result
 tables come from the file they describe.
 """
@@ -14,31 +16,36 @@ from pathlib import Path
 import duckdb
 
 from .ids import numeric_id
-from .schema import TABLES
+from .schema import GROUPS, JOINS, TABLES
 from .units import summary
 
-TEMPLATE = Path(__file__).with_name("doc_template.md")
-# Inserted in the guide of a database that has units, and only there.
-UNITS_TEMPLATE = Path(__file__).with_name("doc_units.md")
+TEMPLATE = Path(__file__).with_name("agents_template.md")
+# Inserted for a database that has units, and only there.
+UNITS_TEMPLATE = Path(__file__).with_name("agents_units.md")
 _SQL_BLOCK = re.compile(r"```sql\n(.*?)```", re.DOTALL)
-_SHOWN_ROWS = 12
+# A result of up to _WHOLE_ROWS is printed whole, a longer one as its first _SHOWN_ROWS.
+_WHOLE_ROWS = 12
+_SHOWN_ROWS = 4
+NAME = "AGENTS.md"
+# The first line of a file OAR wrote. Any other AGENTS.md belongs to someone else.
+_MARK = re.compile(r"<!-- Written by OAR for (.+?\.duckdb)\. ")
 
 
 def doc(path):
-    """Write the markdown for a database and return its path."""
+    """Write the AGENTS.md of a database and return its path."""
     if not path:
         raise TypeError("doc() needs the database path")
     return write_doc(Path(path))
 
 
 def examples(template=None, units=False):
-    """``{title: sql}`` for every example in the guide template.
+    """``{title: sql}`` for every example in the template.
 
     Each example is one statement and starts with a ``-- Title`` line. The
     build runs these, and a statement that fails stops the build.
 
-    units  also return the examples of the Units section, which a guide has
-           only when its database was given unit files.
+    units  also return the examples of the Units section, which is
+           there only when the database was given unit files.
            Some of them name one unit, written ``{{unit_id}}``.
     """
     text = TEMPLATE.read_text() if template is None else template
@@ -58,16 +65,36 @@ doc.examples = examples
 
 
 def write_doc(path):
-    """Write `<database stem>.md` beside `path`, from the file itself."""
+    """Write `AGENTS.md` beside `path`, from the file itself."""
     path = Path(path)
+    dest = destination(path)
     con = duckdb.connect(str(path), read_only=True)
     try:
         text = _render(con, path)
     finally:
         con.close()
-    dest = path.with_suffix(".md")
-    dest.write_text(text)
+    mark = (f"<!-- Written by OAR for {path.name}. oar.doc() and the next build "
+            "replace this file: keep your own notes elsewhere. -->\n\n")
+    dest.write_text(mark + text, encoding="utf-8")
     print(f"documentation: {dest}")
+    return dest
+
+
+def destination(path):
+    """Where the AGENTS.md of `path` goes. Stops when the one there is not its own."""
+    path = Path(path)
+    dest = path.with_name(NAME)
+    if not dest.exists():
+        return dest
+    with open(dest, encoding="utf-8", errors="replace") as handle:
+        mark = _MARK.match(handle.readline())
+    if mark is None:
+        raise FileExistsError(
+            f"{dest} was not written by OAR and is left as it is. Move it, or put "
+            f"{path.name} in a folder of its own.")
+    if mark[1] != path.name and path.with_name(mark[1]).exists():
+        raise FileExistsError(
+            f"{dest} describes {mark[1]}. Put {path.name} in a folder of its own.")
     return dest
 
 
@@ -90,8 +117,9 @@ def _render(con, path):
         "counts": _counts(con, info),
         "links": _links_sentence(info),
         "scope_counts": _scope_counts(con),
-        "scope_reasons": _scope_reasons(con),
-        "scope_types": _scope_types(con),
+        "speed": _speed(info["world"]),
+        "groups": _groups(con, info["world"]),
+        "joins": _joins(con),
         "tables": "\n\n".join(
             block for name, spec in TABLES.items() if (block := _table_block(con, name, spec))
         ),
@@ -109,13 +137,11 @@ def _units(con):
             "units_inside": "",
             "units_which": "",
             "units_assistant": "",
-            "units_limit": "- A breakdown by school or lab. OpenAlex knows few sub-units of a university.",
+            "units_limit": "- A breakdown by school or lab. OpenAlex knows few units of a university.",
             "selection_rule": (
-                "The selection is the rows of `entity_works`, and the rows of `works` "
-                "with `in_selection`. In this file that is every row of `works`. The "
-                "examples filter on it all the same, so that they stay right in a "
-                "database built with unit files, which adds works from outside the "
-                "selection."
+                "The rows of `entity_works`, or of `works` with `in_selection`. Here that "
+                "is every row of `works`. Keep the filter all the same: a database built "
+                "with unit files also has works from outside the selection."
             ),
         }
     n_units = con.execute("SELECT count(*) FROM dim_units").fetchone()[0]
@@ -130,44 +156,33 @@ def _units(con):
         }),
         "units_inside": (
             "- The organisation's own units, such as schools and labs, and the works "
-            f"its files give to each. {n_outside:,} of those works are not in the "
-            "selection: OpenAlex attributes them to another institution, or to none. "
-            "They have their full record too, flagged `in_selection = false`.\n"
+            f"its files give to each. {n_outside:,} of those are not in the selection: "
+            "OpenAlex gives them to another institution, or to none.\n"
         ),
         "units_which": _WHICH + "\n\n",
-        "units_assistant": (
-            " Before a figure about the organisation or one of its units, choose the "
-            "definition from \"Which definition to use\", and name it in the answer."
-        ),
-        "units_limit": (
-            "- A unit beyond what the organisation's files list. A work they leave "
-            "out belongs to no unit here. See [Units](#units)."
-        ),
+        "units_assistant": ", and the definition of the organisation's output",
+        "units_limit": "- A unit, or a unit's work, that the organisation's files do not list.",
         "selection_rule": (
-            "The selection is the rows of `entity_works`, and the rows of `works` "
-            f"with `in_selection`. `works` also has {n_outside:,} rows with "
-            "`in_selection` false, the works the organisation's files list outside "
-            "the selection. A query about the selection filters on `in_selection`, "
-            "as the examples do. A query about a unit starts from `work_units`. The "
-            "tables of authors, affiliations, locations, funders, topics, keywords, "
-            "goals and awards cover every row of `works`: join `works` to filter them."
+            "The rows of `entity_works`, or of `works` with `in_selection`. `works` and "
+            f"its detail tables also have {n_outside:,} works with `in_selection` false, "
+            "from the organisation's files: join `works` and filter. A query about a "
+            "unit starts from `work_units`."
         ),
     }
 
 
-_WHICH = """### Which definition to use
+_WHICH = """## Which definition to use
 
-This database holds two definitions of the organisation's output. They overlap, neither contains the other, and they give different totals. Choose one before any figure, and say which.
+Two definitions of the organisation's output overlap, and neither contains the other. Choose one before any figure, and say which.
 
 | The question is about | Use | In a query |
 |---|---|---|
-| The organisation as a whole, alone or beside another university, a country or the world | **The selection**: the works OpenAlex attributes to the organisation. It is the same method for every institution, so only this one can be compared | `works` with `WHERE in_selection`, or `entity_works` |
-| A school, an institute or a lab | **The organisation's files**: every work they give to the unit, whether OpenAlex attributes it to the organisation or not | `work_units` for that unit, joined to `works` |
-| A unit set beside the organisation's total, or a share of that total | **The files, within the selection**: the unit's works that OpenAlex also attributes to the organisation | `work_units` for that unit, with `AND in_selection` |
+| The organisation as a whole, alone or compared | **The selection**: what OpenAlex attributes to it, the same method for every institution | `works` with `WHERE in_selection`, or `entity_works` |
+| A school, an institute or a lab | **The organisation's files**: every work they give to the unit, whoever OpenAlex attributes it to. Not comparable with another institution | `work_units` for that unit, joined to `works` |
+| A unit beside the organisation's total, or its share of it | **The files, within the selection** | the same, with `AND in_selection` |
 
-- The files are not a list of everything the organisation published. They cover part of the selection, so the works of all units together are not the organisation's total under either definition.
-- Never count the rows of `works` without one of these filters. That is both definitions merged, which nobody uses.
-- [Units](#units) has the counts under each definition and the queries."""
+- The files do not list everything the organisation published: all units together are not its total.
+- Never count the rows of `works` without one of these filters. That merges both definitions."""
 
 
 def _unit_matches(con):
@@ -226,10 +241,10 @@ def _run_examples(text, con):
             raise RuntimeError(f"example {title!r} failed: {exc}") from exc
         columns = [item[0] for item in relation.description]
         rows = relation.fetchall()
-        table = _result_table(columns, rows[:_SHOWN_ROWS])
+        table = _result_table(columns, rows if len(rows) <= _WHOLE_ROWS else rows[:_SHOWN_ROWS])
         if not rows:
             note = "\n\n0 rows"
-        elif len(rows) > _SHOWN_ROWS:
+        elif len(rows) > _WHOLE_ROWS:
             note = f"\n\nfirst {_SHOWN_ROWS} of {len(rows):,} rows"
         else:
             note = ""
@@ -335,8 +350,8 @@ def _analysis(info):
 def _counts(con, info):
     return (
         f"Since the snapshot, OpenAlex changed the year, subfield or venue kind of "
-        f"{info['n_cohort_changed']:,} works; they keep the snapshot's values. "
-        f"{info['n_missing']:,} works are gone from the API and keep only what OAM has."
+        f"{info['n_cohort_changed']:,} works, which keep the snapshot's values, and "
+        f"dropped {info['n_missing']:,}, which keep only what OAM has."
     )
 
 
@@ -385,8 +400,7 @@ def _world_summary(con, world):
     n = con.execute("SELECT count(*) FROM works_attrs").fetchone()[0]
     text = (
         f"Every other work in OpenAlex, {n:,} of them, with its year, field, "
-        "institutions and citation score, but no title or authors. That is what a "
-        "comparison with another university, a country or the world reads."
+        "institutions and score, but no title or authors, for comparisons."
     )
     if world == "all":
         text += " Their authors, DOIs and ORCIDs are here too, so a researcher can be compared."
@@ -395,9 +409,8 @@ def _world_summary(con, world):
 
 def _links_sentence(info):
     return (
-        f"Citation links are included: {info['n_citations_received']:,} citations "
-        "of the selection, in `citations_received`, and the references the "
-        "selection makes, in `references_made`."
+        f"`citations_received` has the {info['n_citations_received']:,} citations of "
+        "the selection, and `references_made` its references."
     )
 
 
@@ -416,45 +429,39 @@ def _scope_counts(con):
         LEFT JOIN work_metrics m USING (work_id)
         WHERE w.in_selection
     """).fetchone()
-    rows = [
-        ("All works", total),
-        ("In OAM's scope", in_scope),
-        ("Scored, `count(ncs)`", scored),
-        ("In scope, not scored", in_scope - scored),
-        ("Outside the scope", total - in_scope),
-    ]
-    return _table(("Works", "Count"), [(label, _pct(n, total)) for label, n in rows])
+    return (f"Of {_pct(total, 0)} works, {_pct(in_scope, total)} are in scope and "
+            f"{_pct(scored, total)} are scored.")
 
 
-def _scope_reasons(con):
-    rows = con.execute("""
-        SELECT reason,
-               count(*) AS works,
-               count(*) FILTER (WHERE len(excluded_because) = 1) AS alone
-        FROM works, unnest(excluded_because) AS u(reason)
-        WHERE in_selection
-        GROUP BY reason
-        ORDER BY works DESC
-    """).fetchall()
-    if not rows:
-        return "Every work in the selection is in scope."
-    return _table(
-        ("Reason", "Works excluded", "Excluded by this reason alone"),
-        [(f"`{reason}`", f"{works:,}", f"{alone:,}") for reason, works, alone in rows],
-    )
+def _speed(world):
+    if world == "none":
+        return "Every table holds the selection only, so any query is quick."
+    return ("`works_attrs`, `work_institutions`, `work_metrics` and `work_collab` cover "
+            "the world, up to hundreds of millions of rows. Start from `works` or "
+            "`entity_works`, or filter the world table first.")
 
 
-def _scope_types(con):
-    rows = con.execute("""
-        SELECT coalesce(type, 'unknown'), count(*)
-        FROM works
-        WHERE in_selection AND NOT coalesce(in_scope, false)
-        GROUP BY 1
-        ORDER BY 2 DESC
-    """).fetchall()
-    if not rows:
-        return "None."
-    return _table(("Type", "Works"), [(f"`{kind}`", f"{n:,}") for kind, n in rows])
+def _groups(con, world):
+    scope = "The selection only" if world == "none" else "Every work of OpenAlex, the selection included"
+    rows = []
+    for name, meaning, tables in GROUPS:
+        present = [f"`{table}`" for table in tables if _has_table(con, table)]
+        if present:
+            rows.append((name, meaning.replace("{world}", scope), ", ".join(present)))
+    return _table(("Group", "Rows", "Tables"), rows, align="lll")
+
+
+def _joins(con):
+    lines = []
+    for left, columns, right, keys, note in JOINS:
+        left = [f"`{table}`" for table in left if table != right or len(left) == 1]
+        left = [table for table in left if _has_table(con, table.strip("`"))]
+        if not left or not _has_table(con, right):
+            continue
+        on = ", ".join(columns)
+        target = f"`{right}`" if columns == keys else f"`{right}.{', '.join(keys)}`"
+        lines.append(f"- {', '.join(left)} → {target} on `{on}`" + (f". {note}" if note else ""))
+    return "\n".join(lines)
 
 
 def _pct(n, total):
@@ -489,15 +496,18 @@ def _table_block(con, name, spec):
     lines = [
         f"### {name}",
         "",
-        spec["grain"],
-        f"Key: {spec['key']}. Source: {spec['source']}. Rows: {count:,}.",
+        f"{spec['grain']} Key: {spec['key']}. Source: {spec['source']} Rows: {count:,}.",
         "",
-        "| Column | Meaning |",
-        "|---|---|",
     ]
+    plain = []
     for (column,) in columns:
         meaning = spec["columns"].get(column, "No description was written for this column.")
-        lines.append(f"| `{column}` | {meaning} |")
+        if meaning:
+            lines.append(f"- `{column}`: {meaning}")
+        else:
+            plain.append(f"`{column}`")
+    if plain:
+        lines.append("- " + ", ".join(plain))
     return "\n".join(lines)
 
 
@@ -514,13 +524,11 @@ def _missing_note(con):
               if name not in found]
     if not absent:
         notes.append(
-            "Author, DOI and ORCID world tables are included, because this database "
-            "was built with world=all."
+            "The author, DOI and ORCID world tables are here: built with world=all."
         )
     else:
         notes.append(
             "Not in this file: " + ", ".join(f"`{name}`" for name in absent) + ". "
-            "They are copied only when the database is built with world=all, "
-            "which is what a query about an author or an ORCID needs."
+            "A build with world=all copies them, to compare with an outside author or ORCID."
         )
     return "\n\n".join(notes)

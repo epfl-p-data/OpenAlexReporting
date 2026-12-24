@@ -86,10 +86,13 @@ def build(name=None, world="ids", details=True, refresh=False,
     _require_links()
     info = snapshot_info()
     _warn_if_stale(info["snapshot"])
-    dest = config.DATA_DIR / _filename(name, selection, info["snapshot"])
+    filename = _filename(name, selection, info["snapshot"])
+    # A folder of its own: an assistant opened there reads the AGENTS.md beside the file.
+    dest = config.DATA_DIR / Path(filename).stem / filename
+    from .doc import destination, write_doc
+    destination(dest)  # stops now, not after the build, if it cannot write there
     if dest.is_file() and not refresh and _same(dest, selection, info, world, details, files):
         print(f"already built: {dest}")
-        from .doc import write_doc
         write_doc(dest)
         return dest
 
@@ -116,7 +119,6 @@ def build(name=None, world="ids", details=True, refresh=False,
         unit_files.write_reports(path, files)
     _report(path, info["snapshot"])
     print(f"built in {time.time() - started:,.0f}s: {path}")
-    from .doc import write_doc
     write_doc(path)
     return path
 

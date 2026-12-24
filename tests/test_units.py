@@ -180,12 +180,13 @@ def test_build_with_units(tmp_path, monkeypatch):
         SELECT comment FROM duckdb_tables() WHERE table_name = 'work_units'
     """).fetchone()[0].startswith("One row per work and unit")
 
-    text = path.with_suffix(".md").read_text()
-    assert text.index("### Which definition to use") < text.index("How to use it:")
+    text = path.with_name("AGENTS.md").read_text()
+    assert text.index("## Which definition to use") < text.index("## How to answer")
     assert "## Units" in text
     assert "5 units in `dim_units`" in text
+    assert "- `work_units`, `work_units_unmatched` → `dim_units` on `unit_id`" in text
     assert "EPFL (I100), OpenAlex snapshot 2026-10-14: 5 works, 3 of them scored." in text
-    assert "`works` also has 2 rows with `in_selection` false" in text
+    assert "`works` and its detail tables also have 2 works with `in_selection` false" in text
     assert "WHERE wu.unit_id = 'S1'" in text
     assert "- The files start in 2020. A figure about a unit starts there." in text
     assert "A breakdown by school or lab" not in text
@@ -198,11 +199,11 @@ def test_build_with_units(tmp_path, monkeypatch):
 
 def test_units_do_not_change_a_figure_about_the_selection(tmp_path, monkeypatch):
     plain = _build(tmp_path, monkeypatch)
-    text = plain.with_suffix(".md").read_text()
+    text = plain.with_name("AGENTS.md").read_text()
     assert "unit files" in text and "## Units" not in text
     assert "Which definition to use" not in text
-    assert "A breakdown by school or lab. OpenAlex knows few sub-units" in text
-    assert "Citations between other works are not stored.\n\nHow to use it:" in text
+    assert "A breakdown by school or lab. OpenAlex knows few units" in text
+    assert "not those between other works.\n\nOpen it read-only" in text
     con = duckdb.connect(str(plain), read_only=True)
     assert con.execute("""
         SELECT count(*) FROM information_schema.tables WHERE table_name LIKE '%unit%'

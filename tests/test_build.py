@@ -51,7 +51,7 @@ def test_build_cohort_rule_and_examples(tmp_path, monkeypatch):
 
     impact = {row["year"]: row for row in _rows(con, "Impact by year")}
     assert sorted(impact) == [2020, 2021]
-    counts = {row["year"]: row for row in _rows(con, "Which count of papers, by year")}
+    counts = {row["year"]: row for row in _rows(con, "Publications by year")}
     # The API no longer has work 5, so it has no type and is not a publication.
     assert (counts[2020]["works"], counts[2020]["publications"], counts[2020]["scored"]) == (4, 3, 3)
     peers = {row["name"]: row for row in _rows(
@@ -98,10 +98,10 @@ def test_build_cohort_rule_and_examples(tmp_path, monkeypatch):
     assert sum(row["repository_submitted"] for row in access) == 1
 
     assert _rows(con, "h-index")[0]["h_index"] == 2
-    relative = {row["name"]: row for row in _rows(con, "Impact relative to the world")}
-    assert relative["selection"]["irw"] == pytest.approx((4 / 3) / 6.8)
-    assert relative["selection"]["irw_frac"] == pytest.approx(0.125)
-    assert relative["world"]["irw"] == pytest.approx(1)
+    relative = _rows(con, "Impact relative to the world")
+    assert [row["year"] for row in relative] == [2020]
+    assert relative[0]["irw"] == pytest.approx((4 / 3) / 6.8)
+    assert relative[0]["irw_frac"] == pytest.approx(0.125)
 
     compared = _rows(con, "Compare with a peer, a country and the world", "35440088", "200")
     eth = [row for row in compared if row["name"] == "ETH Zurich"]
@@ -195,11 +195,14 @@ def test_build_cohort_rule_and_examples(tmp_path, monkeypatch):
             WHERE table_schema = 'main' AND table_name = ?
         """, [table]).fetchall():
             assert column in described, (table, column)
-    text = path.with_suffix(".md").read_text()
+    text = path.with_name("AGENTS.md").read_text()
+    assert path == tmp_path / "oar" / "epfl-2026-10-14" / "epfl-2026-10-14.duckdb"
+    assert text.startswith("<!-- Written by OAR for epfl-2026-10-14.duckdb.")
+    assert not path.with_suffix(".md").exists()
     assert "2026-10-14" in text
     assert "count(ncs)" in text
-    assert "## Which papers are here, and which are scored" in text
-    assert text.index("## Read this first") < text.index("## Where the data comes from")
+    assert "Of 5 works, 4 (80.0%) are in scope and 3 (60.0%) are scored." in text
+    assert text.index("## Rules") < text.index("## Examples") < text.index("## Tables")
     assert "EPFL (I100), OpenAlex snapshot 2026-10-14: 5 works, 3 of them scored." in text
     assert "Impact covers scored papers only, 60% of the selection." in text
     assert "Every other work in OpenAlex, 11 of them" in text
@@ -223,10 +226,76 @@ def test_world_none_sees_only_the_selection(tmp_path, monkeypatch):
         SEMI JOIN entity_works e USING (work_id)
     """).fetchone()[0]
     assert copied == inside
-    text = path.with_suffix(".md").read_text()
+    text = path.with_name("AGENTS.md").read_text()
     assert "built with world=None" in text
     assert "only the selection" in text
     _assert_examples_have_results(text)
+
+
+def test_every_table_and_column_is_in_the_text(tmp_path, monkeypatch):
+    globs = write_oam(tmp_path / "oam")
+    _patch(monkeypatch, tmp_path, globs)
+    path = oar.build(name="epfl", institution="I100")
+    con = duckdb.connect(str(path), read_only=True)
+    text = path.with_name("AGENTS.md").read_text()
+    tables = text[text.index("## Tables"):]
+    for table, columns in con.execute("""
+        SELECT table_name, list(column_name) FROM duckdb_columns()
+        WHERE NOT internal GROUP BY ALL
+    """).fetchall():
+        block = re.search(rf"### {table}\n(.*?)(?=\n### |\nNot in this file|\Z)", tables, re.S)[1]
+        assert all(f"`{column}`" in block for column in columns), table
+        assert f"`{table}`" in text[:text.index("## Examples")], table
+    assert "`dim_units`" not in text and "`author_orcid`" not in text[:text.index("## Tables")]
+
+
+def test_groups_and_joins_name_what_exists(tmp_path, monkeypatch):
+    from oar.schema import GROUPS, JOINS, TABLES
+    assert sorted(table for _, _, tables in GROUPS for table in tables) == sorted(TABLES)
+    for left, columns, right, keys, _note in JOINS:
+        assert set(keys) <= set(TABLES[right]["columns"]), right
+        for table in left:
+            assert set(columns) <= set(TABLES[table]["columns"]), table
+    globs = write_oam(tmp_path / "oam")
+    _patch(monkeypatch, tmp_path, globs)
+    con = duckdb.connect(str(oar.build(name="epfl", institution="I100")), read_only=True)
+    present = {row[0] for row in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()}
+    for _left, _columns, right, keys, _note in JOINS:
+        if right in present:  # unique on the right, as the text says
+            total, distinct = con.execute(f"""
+                SELECT count(*), count(DISTINCT ({", ".join(keys)}, 0)) FROM {right}
+            """).fetchone()
+            assert total == distinct, right
+
+
+def test_an_agents_file_of_someone_else_is_left_alone(tmp_path, monkeypatch):
+    globs = write_oam(tmp_path / "oam")
+    _patch(monkeypatch, tmp_path, globs)
+    folder = tmp_path / "oar" / "epfl-2026-10-14"
+    folder.mkdir(parents=True)
+    mine = folder / "AGENTS.md"
+    mine.write_text("# My own rules\n")
+    with pytest.raises(FileExistsError, match="not written by OAR"):
+        oar.build(name="epfl", institution="I100")
+    assert mine.read_text() == "# My own rules\n"
+    assert not list(folder.glob("*.duckdb"))
+
+    mine.unlink()
+    path = oar.build(name="epfl", institution="I100")
+    first = mine.read_text()
+    oar.doc(path)
+    assert mine.read_text() == first
+
+    # A second database in the same folder does not take the file over.
+    second = folder / "other.duckdb"
+    second.write_bytes(path.read_bytes())
+    with pytest.raises(FileExistsError, match="describes epfl-2026-10-14.duckdb"):
+        oar.doc(second)
+    assert mine.read_text() == first
+    # A renamed database does.
+    path.unlink()
+    oar.doc(second)
+    assert "for other.duckdb" in mine.read_text()
 
 
 def test_missing_edges_stop_the_build(tmp_path, monkeypatch):

@@ -2,7 +2,7 @@
 
 [![PyPI](https://img.shields.io/pypi/v/openalex-reporting)](https://pypi.org/project/openalex-reporting/)
 
-OAR builds a bibliometric database for a university. The same call works for a researcher, a country, a funder or a list of DOIs. The result is one DuckDB file and a markdown guide beside it. The guide holds the queries, each with its result on that file. Reading them needs DuckDB 2.0 or newer and nothing else.
+OAR builds a bibliometric database for a university. The same call works for a researcher, a country, a funder or a list of DOIs. The result is one DuckDB file and an `AGENTS.md` beside it. That file holds the documentation and the queries, each with its result. Reading them needs DuckDB 2.0 or newer and nothing else.
 
 The citation scores come from [OAM](https://github.com/epfl-p-data/OpenAlexImpactMetrics). OAM compares each paper with papers of the same subfield, the same publication year and the same kind of venue, journal or conference. OAR keeps those scores and adds titles, authors, affiliations and the open-access copy.
 
@@ -33,7 +33,7 @@ import oar
 oar.build(name="epfl", institution="I5124864")
 ```
 
-The file lands in `./output` when Python imports this checkout, which it does when you run it from the repository directory, and in `~/oar-data` otherwise. `oar.set_data_dir(path)` or the environment variable `OAR_DATA_DIR` puts it somewhere else. `output/` is not committed.
+The database gets a folder of its own, `epfl-2026-10-14/`. It lands in `./output` when Python imports this checkout, which it does when you run it from the repository directory, and in `~/oar-data` otherwise. `oar.set_data_dir(path)` or the environment variable `OAR_DATA_DIR` puts it somewhere else. `output/` is not committed.
 
 For EPFL that is about 150,000 works, about 13,000 API requests, and a file of 8.0 GB. The build took about 30 minutes once the download had finished. A second call with the same selection does nothing if that snapshot was already built. The API responses are cached per work, so the next institution reuses the papers the two share.
 
@@ -41,13 +41,13 @@ The same call works for an author, an ORCID, a country, a funder or a list of DO
 
 ## What you get
 
-Two files with the same stem, for example `epfl-2026-10-14.duckdb` and `epfl-2026-10-14.md`.
+A folder with two files, for example `epfl-2026-10-14/` with `epfl-2026-10-14.duckdb` and `AGENTS.md`. To share the database, share those two files in a folder of their own. An AI assistant that reads `AGENTS.md` by itself, such as OpenCode, needs no other instruction when opened there.
 
 The database has two parts. The selection is this set of works, described by the API: title, abstract, authors, affiliations, funders, locations. Its rows in `works` have `in_selection` true, and the queries filter on it. The publication year, the subfield and the journal-or-conference flag come from the OAM snapshot, because those three are what a score was computed from. The world is every work's id, score and institutional affiliation, copied from OAM, about 8 GB. A comparison with another institution, a country or the world reads it. It holds ids and names. `world=None` keeps only the selection, and those comparisons then see only it.
 
-The guide opens with one page for the people who will read the numbers: what the file holds, how to use it with an AI assistant, and what to say when quoting a figure. The rest describes every table and column, explains which papers are scored, and gives the queries. The text is [`oar/doc_template.md`](oar/doc_template.md), the same for every database. The build fills in the numbers, runs each query and writes the first rows of its result. `oar.doc(path)` writes the guide again after the template changes.
+`AGENTS.md` is the whole documentation, for an assistant and for a person: what the file holds, the rules a query follows, how the tables join, the example queries, which papers are scored, and every table and column. An assistant loads it in every session, so it is kept short. The text is [`oar/agents_template.md`](oar/agents_template.md), the same for every database. The build fills in the numbers, runs each query and writes the first rows of its result. `oar.doc(path)` writes it again after the template changes. An `AGENTS.md` that OAR did not write is never replaced: the build stops and says so.
 
-[An EPFL guide](docs/example-epfl.md) is a full example of that file.
+[The EPFL one](docs/example-epfl.md) is a full example.
 
 ## Schools, institutes and labs
 
@@ -58,7 +58,7 @@ oar.build(name="epfl", institution="I5124864",
           units="units.csv", work_units="work_units.csv")
 ```
 
-The database gains `dim_units` and `work_units`, and the guide a Units section with its own queries. A lab's works also count for the institute and the school above it, each work once.
+The database gains `dim_units` and `work_units`, and `AGENTS.md` a Units section with its own queries. A lab's works also count for the institute and the school above it, each work once.
 
 Your files are a second definition of your output, beside OpenAlex's. A publication they list is built in full and counts for its unit even when OpenAlex does not attribute it to the institution. It is flagged `in_selection = false`.
 
@@ -68,7 +68,7 @@ Your files are a second definition of your output, beside OpenAlex's. A publicat
 | A school, an institute or a lab | Your files: `work_units` for that unit |
 | A unit beside the institution's total | Your files, within the selection: `work_units` with `AND in_selection` |
 
-The guide opens with this table and every query in it says which definition it uses. [Units](docs/units.md) has the columns of the two files and the rules.
+`AGENTS.md` has this table near the top, and every query in it says which definition it uses. [Units](docs/units.md) has the columns of the two files and the rules.
 
 ## A query
 
@@ -93,7 +93,7 @@ ORDER BY year;
 | 2023 | 4,470 | 1.74 | 20.25 |
 | 2024 | 4,457 | 1.83 | 21.11 |
 
-`in_selection` keeps the works OpenAlex attributes to the selection, which is every work unless the database was built with unit files. `count(ncs)` is the scored papers. `mncs` is the mean of OAM's normalised citation score, and the world average is 1. `pp_top10` is the share OAM flagged in the top 10% of their cohort. The guide has the same figures together with collaboration, open access, a peer, a country and the world.
+`in_selection` keeps the works OpenAlex attributes to the selection, which is every work unless the database was built with unit files. `count(ncs)` is the scored papers. `mncs` is the mean of OAM's normalised citation score, and the world average is 1. `pp_top10` is the share OAM flagged in the top 10% of their cohort. `AGENTS.md` has the same figures together with collaboration, open access, a peer, a country and the world.
 
 ## An example
 

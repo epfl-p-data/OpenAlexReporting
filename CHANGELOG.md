@@ -2,9 +2,13 @@
 
 ## Unreleased
 
-The guide is clearer on the points that led to a wrong query. It says which of three counts "papers" can mean, how to search a name that is recorded in another language, that one funder can be several rows, that authors without an id must be filtered out before grouping, and how to check the DuckDB version. With units, it says that a unit named after the organisation is not its total, that a level does not cover every work, and in which year the files start.
+The documentation of a database is now `AGENTS.md`, which an AI assistant such as OpenCode reads by itself. It replaces `<name>-<snapshot>.md`, says the same in about a third fewer characters, and starts with the rules. The name is fixed, so each database gets a folder of its own, `<name>-<snapshot>/`. A database built before is not found there and is built again; to keep it, move it into its folder and run `oar.doc(path)`. An `AGENTS.md` that OAR did not write is never replaced.
 
-New examples: "Which count of papers, by year", "Compare universities over several years", "Find an author", "Find a funder", "Works of a funder", and "Levels of units" with units. "Compare with a peer, a country and the world" covers 2020 to 2024 and gains `publications`. "Works with a unit, by year" leaves out the years without any.
+It gains an overview of the tables: what each group holds, and which columns join them.
+
+It is clearer on the points that led to a wrong query. It says which of three counts "papers" can mean, how to search a name that is recorded in another language, that one funder can be several rows, that authors without an id must be filtered out before grouping, and how to check the DuckDB version. With units, it says that a unit named after the organisation is not its total, that a level does not cover every work, and in which year the files start.
+
+New examples: "Compare universities over several years", "Find an author", "Find a funder", "Works of a funder", and "Levels of units" with units. "Publications by year" gains `works` and `scored`, and "Compare with a peer, a country and the world" covers 2020 to 2024 and gains `publications`. "Impact relative to the world" no longer repeats the world, which is 1.
 
 ## 0.3.0
 

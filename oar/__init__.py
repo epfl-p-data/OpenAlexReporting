@@ -4,8 +4,8 @@
 
     oar.build(name="epfl", institution="I5124864")
 
-The result is one DuckDB file and a markdown guide beside it. The guide
-holds the queries, each with its result. After the build, nothing here needs
+The result is one DuckDB file and an AGENTS.md beside it, with the
+documentation and the queries, each with its result. After the build, nothing here needs
 OAM or the network.
 """
 
