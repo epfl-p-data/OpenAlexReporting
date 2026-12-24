@@ -1,52 +1,25 @@
-"""Attach an organisation's own units to a database.
+"""An organisation's own units, such as schools and labs, in a build.
 
 OpenAlex does not know the labs and schools of a university. Two CSV files do:
 one lists the units and their hierarchy, the other says which publication
-belongs to which unit. Both are optional. A database built without them is the
-same file it always was.
+belongs to which unit. Both are optional and are given to ``oar.build``.
+
+The files are a second definition of the organisation's output. A publication
+they list that OpenAlex does not attribute to the selection is built in full
+like the others, and flagged.
 """
 
 import csv
-import glob
+import hashlib
 from pathlib import Path
 
+import duckdb
 import pandas as pd
 
 from .ids import clean_doi, numeric_id
-from .oamdata import parquet_glob, snapshot_info
 
 TABLES = ("dim_units", "work_units", "work_units_unmatched")
 _UNIT_COLUMNS = ("unit_id", "name", "level", "parent_id")
-
-
-def add_units(path, units, work_units):
-    """Add units to a database that is already built, or replace the ones it has.
-
-    units       CSV with unit_id and name, and optionally level and parent_id.
-    work_units  CSV with unit_id, and doi or openalex_id or both.
-
-    Nothing is fetched and no score changes. The guide is written again. The
-    rows that match no work go to ``<database stem>-units-unmatched.csv``, and
-    the rows matched to a work outside the selection to ``-units-outside.csv``.
-    """
-    files = read_units(units, work_units)
-    path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(f"no database at {path}")
-    attach_to(path, files)
-    from .doc import write_doc
-    write_doc(path)
-    return path
-
-
-def attach_to(path, files):
-    import duckdb
-    con = duckdb.connect(str(path))
-    try:
-        reports = attach(con, files)
-    finally:
-        con.close()
-    write_reports(path, reports)
 
 
 def read_units(units, work_units):
@@ -69,7 +42,12 @@ def read_units(units, work_units):
     _stop(work_units, "openalex_id values are not OpenAlex work ids, such as W2741809807",
           [f"{value} ({_line(i)})" for i, (value, number) in enumerate(zip(ids, numbers))
            if value and number is None])
+    digest = hashlib.sha256()
+    for path in (units, work_units):
+        digest.update(Path(path).read_bytes())
+        digest.update(b"\0")
     return {
+        "hash": digest.hexdigest()[:16],
         "units": pd.DataFrame({
             column: pd.Series([row.get(column) for row in dim], dtype="string")
             for column in _UNIT_COLUMNS
@@ -151,186 +129,101 @@ def _stop(path, problem, values):
         raise ValueError(f"{path}: {len(values):,} {problem}: {shown}{more}")
 
 
-def attach(con, files):
-    """Write the unit tables in one transaction. Returns the rows for the two reports."""
-    con.register("units_df", files["units"])
-    con.register("rows_df", files["rows"])
-    con.execute("BEGIN")
-    try:
-        for table in TABLES:
-            con.execute(f"DROP TABLE IF EXISTS {table}")
-        columns = ", ".join(f"{column}::VARCHAR AS {column}" for column in _UNIT_COLUMNS)
-        con.execute(f"CREATE TABLE dim_units AS SELECT {columns} FROM units_df")
-        _match(con)
-        # A work of a lab is also a work of everything above the lab. Storing
-        # those rows makes a unit's total one filter, with each work once.
-        con.execute("""
-            CREATE TABLE work_units AS
-            WITH RECURSIVE above AS (
-                SELECT unit_id, unit_id AS ancestor_id FROM dim_units
-                UNION ALL
-                SELECT a.unit_id, d.parent_id
-                FROM above a
-                JOIN dim_units d ON d.unit_id = a.ancestor_id
-                WHERE d.parent_id IS NOT NULL
-            )
-            SELECT
-                a.ancestor_id AS unit_id,
-                r.work_id::BIGINT AS work_id,
-                bool_or(a.ancestor_id = r.unit_id) AS is_direct,
-                r.work_id IN (SELECT work_id FROM entity_works) AS in_selection
-            FROM (SELECT DISTINCT unit_id, work_id FROM unit_rows WHERE reason IS NULL) r
-            JOIN above a USING (unit_id)
-            GROUP BY ALL
-            ORDER BY 1, 2
-        """)
-        con.execute("""
-            CREATE TABLE work_units_unmatched AS
-            SELECT unit_id::VARCHAR AS unit_id, doi::VARCHAR AS doi,
-                   openalex_id::BIGINT AS openalex_id, reason,
-                   work_id::BIGINT AS work_id
-            FROM unit_rows
-            WHERE reason IS NOT NULL
-            ORDER BY line
-        """)
-        found = con.execute("""
-            SELECT line, reason, work_id FROM unit_rows
-            WHERE reason IS NOT NULL ORDER BY line
-        """).fetchall()
-        outside = con.execute("""
-            SELECT line, work_id FROM unit_rows
-            WHERE reason IS NULL AND NOT selected ORDER BY line
-        """).fetchall()
-        _report(con)
-        for table in ("unit_rows", "unit_dois", "unit_ids"):
-            con.execute(f"DROP TABLE {table}")
-        from .schema import apply_comments
-        apply_comments(con)
-        con.execute("COMMIT")
-    except Exception:
-        con.execute("ROLLBACK")
-        raise
-    finally:
-        con.unregister("units_df")
-        con.unregister("rows_df")
-    columns = files["columns"] + ["reason", "found_openalex_id"]
-    reports = {"unmatched": (columns, []), "outside": (columns, [])}
-    for line, reason, work in found:
-        reports["unmatched"][1].append(_report_row(files, line, reason, work))
-    for line, work in outside:
-        reports["outside"][1].append(_report_row(files, line, "outside_selection", work))
-    return reports
+def match(files, ids, doi_glob, attrs_glob):
+    """Find the OpenAlex work of every row, in the snapshot. Returns the works
+    that are outside the selection, which the build then adds.
 
-
-def _report_row(files, line, reason, work):
-    row = dict(files["links"][line])
-    row["reason"] = reason
-    row["found_openalex_id"] = None if work is None else f"W{work}"
-    return row
-
-
-def _match(con):
-    """Give every input row a work id, or the reason it has none.
-
-    A row matches a work by its OpenAlex id or its DOI, the id first, and a
-    work of the selection before any other. Several works can carry one DOI,
-    usually a stray copy of the same paper. The row then takes one of them, in
-    OAM's scope if there is one, so the paper is counted once.
-
-    A work outside the selection is kept, flagged, when the database holds the
-    world: its year and its score are there. A database built with world=None
-    could say nothing about it, so the row is reported instead.
+    A row is matched by its OpenAlex id, or else by its DOI. Several works can
+    carry one DOI, usually a stray copy of the same paper. The row then takes
+    one of them: a work of the selection first, then one in OAM's scope, so the
+    paper is counted once.
     """
-    doi_source, id_source = _world_sources(con)
-    has_world = con.execute("SELECT world <> 'none' FROM build_info").fetchone()[0]
-    if doi_source is None:
-        print("warning: OpenAlex's DOIs are not at hand, so a DOI outside the selection "
-              "is reported as not_found. They come from the database when it is built "
-              "with world='all', or from the OAM snapshot it was built from.")
-    dois = ["SELECT doi, work_id FROM works WHERE doi IS NOT NULL"]
-    if doi_source:
-        dois.append(f"SELECT doi, work_id FROM {doi_source}")
-    con.execute(f"""
-        CREATE TEMP TABLE unit_dois AS
-        SELECT d.doi, d.work_id, e.work_id IS NOT NULL AS selected
-        FROM ({' UNION ALL '.join(dois)}) d
-        SEMI JOIN (SELECT DISTINCT doi FROM rows_df WHERE doi IS NOT NULL) r ON r.doi = d.doi
-        LEFT JOIN entity_works e ON e.work_id = d.work_id
-        LEFT JOIN works w ON w.work_id = d.work_id
-        QUALIFY row_number() OVER (
-            PARTITION BY d.doi
-            ORDER BY selected DESC, coalesce(w.in_scope, false) DESC, d.work_id
-        ) = 1
-    """)
-    ids = ["SELECT work_id FROM entity_works"]
-    if id_source:
-        ids.append(f"SELECT work_id FROM {id_source}")
-    con.execute(f"""
-        CREATE TEMP TABLE unit_ids AS
-        SELECT DISTINCT a.work_id, e.work_id IS NOT NULL AS selected
-        FROM ({' UNION ALL '.join(ids)}) a
-        SEMI JOIN (SELECT DISTINCT openalex_id FROM rows_df WHERE openalex_id IS NOT NULL) r
-          ON r.openalex_id = a.work_id
-        LEFT JOIN entity_works e ON e.work_id = a.work_id
-    """)
-    con.execute("""
-        CREATE TEMP TABLE unit_rows AS
+    if doi_glob is None or attrs_glob is None:
+        raise RuntimeError(
+            "matching the unit files needs OAM's work_doi and works_attrs tables, "
+            "which oam.download() installs"
+        )
+    con = duckdb.connect()
+    con.register("rows_df", files["rows"])
+    con.register("ids_df", pd.DataFrame({"work_id": pd.Series(ids, dtype="int64")}))
+    matches = con.execute(f"""
+        WITH by_doi AS (
+            SELECT d.doi, d.work_id, s.work_id IS NOT NULL AS selected
+            FROM read_parquet('{doi_glob}') d
+            SEMI JOIN (SELECT DISTINCT doi FROM rows_df WHERE doi IS NOT NULL) r
+              ON r.doi = d.doi
+            JOIN read_parquet('{attrs_glob}') a ON a.work_id = d.work_id
+            LEFT JOIN ids_df s ON s.work_id = d.work_id
+            QUALIFY row_number() OVER (
+                PARTITION BY d.doi
+                ORDER BY selected DESC, coalesce(a.in_scope, false) DESC, d.work_id
+            ) = 1
+        ),
+        by_id AS (
+            SELECT a.work_id, s.work_id IS NOT NULL AS selected
+            FROM read_parquet('{attrs_glob}') a
+            SEMI JOIN (SELECT DISTINCT openalex_id FROM rows_df WHERE openalex_id IS NOT NULL) r
+              ON r.openalex_id = a.work_id
+            LEFT JOIN ids_df s ON s.work_id = a.work_id
+        )
         SELECT
             r.line, r.unit_id, r.doi, r.openalex_id,
-            CASE WHEN i.selected THEN i.work_id
-                 WHEN d.selected THEN d.work_id
-                 ELSE coalesce(i.work_id, d.work_id) END AS work_id,
-            coalesce(i.selected OR d.selected, i.selected, d.selected, false) AS selected,
+            coalesce(i.work_id, d.work_id) AS work_id,
+            coalesce(i.selected, d.selected, false) AS selected,
             CASE
-                WHEN i.selected OR d.selected THEN NULL
+                WHEN i.work_id IS NOT NULL OR d.work_id IS NOT NULL THEN NULL
                 WHEN r.doi IS NULL AND r.openalex_id IS NULL THEN 'no_identifier'
-                WHEN (i.work_id IS NOT NULL OR d.work_id IS NOT NULL) AND $world THEN NULL
-                WHEN i.work_id IS NOT NULL OR d.work_id IS NOT NULL THEN 'not_in_selection'
-                WHEN (r.doi IS NULL OR $dois) AND (r.openalex_id IS NULL OR $ids)
-                    THEN 'not_in_openalex'
-                ELSE 'not_found'
+                ELSE 'not_in_openalex'
             END AS reason
         FROM rows_df r
-        LEFT JOIN unit_ids i ON i.work_id = r.openalex_id
-        LEFT JOIN unit_dois d ON d.doi = r.doi
-    """, {"dois": bool(doi_source), "ids": bool(id_source), "world": bool(has_world)})
+        LEFT JOIN by_id i ON i.work_id = r.openalex_id
+        LEFT JOIN by_doi d ON d.doi = r.doi
+        ORDER BY r.line
+    """).fetchdf()
+    con.close()
+    files["matches"] = matches
+    found = matches[matches["reason"].isna() & ~matches["selected"].astype(bool)]
+    return sorted({int(work_id) for work_id in found["work_id"]})
 
 
-def _world_sources(con):
-    """Where every OpenAlex DOI and work id can be read, or None.
-
-    They are not needed to match. They tell a paper OpenAlex gives to someone
-    else from a paper OpenAlex does not have. The database has them when it
-    was built with world="all" (DOIs) or with a world at all (ids). Otherwise
-    OAM has them, when the snapshot this database came from is still installed.
-    """
-    world, snapshot = con.execute("SELECT world, snapshot FROM build_info").fetchone()
-    tables = {row[0] for row in con.execute("""
-        SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'
-    """).fetchall()}
-    doi_source = "work_doi" if "work_doi" in tables else None
-    id_source = "works_attrs" if world != "none" else None
-    if doi_source and id_source:
-        return doi_source, id_source
-    try:
-        installed = str(snapshot_info()["snapshot"]) == str(snapshot)
-    except (ImportError, KeyError, RuntimeError, OSError):
-        installed = False
-    if installed:
-        doi_source = doi_source or _parquet("work_doi")
-        id_source = id_source or _parquet("works_attrs")
-    return doi_source, id_source
-
-
-def _parquet(table):
-    try:
-        pattern = parquet_glob(table)
-    except (ImportError, KeyError, RuntimeError, OSError):
-        return None
-    if not pattern or not glob.glob(pattern, recursive=True):
-        return None
-    escaped = pattern.replace("'", "''")
-    return f"read_parquet('{escaped}')"
+def write(con, files):
+    """The three unit tables, from the matched rows."""
+    con.register("units_df", files["units"])
+    con.register("matches_df", files["matches"])
+    columns = ", ".join(f"{column}::VARCHAR AS {column}" for column in _UNIT_COLUMNS)
+    con.execute(f"CREATE TABLE dim_units AS SELECT {columns} FROM units_df")
+    # A work of a lab is also a work of everything above the lab. Storing
+    # those rows makes a unit's total one filter, with each work once.
+    con.execute("""
+        CREATE TABLE work_units AS
+        WITH RECURSIVE above AS (
+            SELECT unit_id, unit_id AS ancestor_id FROM dim_units
+            UNION ALL
+            SELECT a.unit_id, d.parent_id
+            FROM above a
+            JOIN dim_units d ON d.unit_id = a.ancestor_id
+            WHERE d.parent_id IS NOT NULL
+        )
+        SELECT
+            a.ancestor_id AS unit_id,
+            r.work_id::BIGINT AS work_id,
+            bool_or(a.ancestor_id = r.unit_id) AS is_direct,
+            r.work_id IN (SELECT work_id FROM entity_works) AS in_selection
+        FROM (SELECT DISTINCT unit_id, work_id FROM matches_df WHERE reason IS NULL) r
+        JOIN above a USING (unit_id)
+        GROUP BY ALL
+        ORDER BY 1, 2
+    """)
+    con.execute("""
+        CREATE TABLE work_units_unmatched AS
+        SELECT unit_id::VARCHAR AS unit_id, doi::VARCHAR AS doi,
+               openalex_id::BIGINT AS openalex_id, reason::VARCHAR AS reason
+        FROM matches_df
+        WHERE reason IS NOT NULL
+        ORDER BY line
+    """)
+    con.unregister("units_df")
+    con.unregister("matches_df")
 
 
 def summary(con):
@@ -350,36 +243,42 @@ def summary(con):
     return matched, reasons
 
 
-def _report(con):
-    units = con.execute("SELECT count(*) FROM dim_units").fetchone()[0]
-    rows, matched, works, outside = con.execute("""
-        SELECT count(*), count(*) FILTER (WHERE reason IS NULL),
-               count(DISTINCT work_id) FILTER (WHERE reason IS NULL),
-               count(DISTINCT work_id) FILTER (WHERE reason IS NULL AND NOT selected)
-        FROM unit_rows
-    """).fetchone()
-    share = f"{100 * matched / rows:.1f}%" if rows else "0%"
-    print(f"units: {units:,}")
-    print(f"publication-unit rows matched: {matched:,} of {rows:,} ({share}), "
-          f"on {works:,} works")
-    print(f"  {works - outside:,} works of the selection, and {outside:,} works "
-          f"OpenAlex does not attribute to it")
-    for reason, n, _publications in summary(con)[1]:
+def report(files):
+    """What the match found, in the build's output."""
+    matches = files["matches"]
+    matched = matches[matches["reason"].isna()]
+    outside = matched[~matched["selected"].astype(bool)]
+    share = f"{100 * len(matched) / len(matches):.1f}%" if len(matches) else "0%"
+    print(f"units: {len(files['units']):,}")
+    print(f"publication-unit rows matched: {len(matched):,} of {len(matches):,} ({share})")
+    print(f"  works of the selection: {matched['work_id'].nunique() - outside['work_id'].nunique():,}")
+    print(f"  works OpenAlex does not attribute to the selection: "
+          f"{outside['work_id'].nunique():,}")
+    for reason, n in matches["reason"].dropna().value_counts().items():
         print(f"  {reason}: {n:,} rows")
 
 
-def write_reports(path, reports):
+def write_reports(path, files):
     """Two CSV files beside the database, each with every column the rows came with:
-    the rows that matched nothing, and the rows matched outside the selection."""
-    labels = {"unmatched": "unmatched publications",
-              "outside": "publications outside the selection"}
+    the rows matched outside the selection, and the rows that matched nothing."""
+    columns = files["columns"] + ["reason", "found_openalex_id"]
+    kinds = {"outside": ("publications outside the selection", []),
+             "unmatched": ("unmatched publications", [])}
+    for match in files["matches"].itertuples():
+        unmatched = isinstance(match.reason, str)
+        if not unmatched and match.selected:
+            continue
+        row = dict(files["links"][match.line])
+        row["reason"] = match.reason if unmatched else "outside_selection"
+        row["found_openalex_id"] = None if unmatched else f"W{int(match.work_id)}"
+        kinds["unmatched" if unmatched else "outside"][1].append(row)
     written = []
-    for kind, (columns, rows) in reports.items():
+    for kind, (label, rows) in kinds.items():
         dest = Path(path).with_name(f"{Path(path).stem}-units-{kind}.csv")
         with open(dest, "w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=columns)
             writer.writeheader()
             writer.writerows(rows)
-        print(f"{labels[kind]}: {dest}")
+        print(f"{label}: {dest}")
         written.append(dest)
     return written

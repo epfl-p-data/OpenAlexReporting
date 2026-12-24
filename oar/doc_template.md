@@ -12,7 +12,7 @@ What is inside:
 - {{world_summary}}
 - The citations the selection received and the references it made. Citations between other works are not stored.
 {{units_inside}}
-How to use it:
+{{units_which}}How to use it:
 
 - With an AI assistant: give it this file and access to the database, and ask in plain words. Ask it to show the query it ran.
 - Without one: open the database with DuckDB {{duckdb_version}} or newer, read-only, with `duckdb -readonly {{title}}`, and start from one of the [examples](#examples). Each is followed by its result on this file. Nothing else is needed: no OAR, no OAM, no network.
@@ -27,7 +27,7 @@ Say these when you quote a number:
 - The percentile runs from 0 to 1, with 1 the most cited. InCites reads it the other way round.
 - Collaboration counts the institutions OpenAlex lists on a paper. A lab and its university count as two.
 - Open access, collaboration, funders and topics do not need a score, so they use every work. Say whether a figure covers all works or only scored ones.
-{{units_say}}
+
 What it cannot answer:
 
 - Journal impact factors. They are not computed, in line with DORA.
@@ -52,7 +52,7 @@ OAM's data is released under CC0. Say which snapshot you used. The descriptive f
 
 ## Which papers are here, and which are scored
 
-The selection is every work OpenAlex attributes to it in the snapshot, whatever its type: articles, but also preprints, datasets, software, book chapters, peer reviews and errata. Each has one row in `works` and in `entity_works`, with its metadata, authors, affiliations, funders, open access and the API citation count.
+The selection is every work OpenAlex attributes to it in the snapshot, whatever its type: articles, but also preprints, datasets, software, book chapters, peer reviews and errata. Each has one row in `entity_works` and one in `works` with `in_selection` true, with its metadata, authors, affiliations, funders, open access and the API citation count.
 
 OAM scores a work only when it passes all of its scope rules. A work that fails one has no row in `work_metrics`, so every score is NULL after a `LEFT JOIN`. `works.in_scope` says whether it passed, and `works.excluded_because` lists the rules it failed, empty when it passed:
 
@@ -85,6 +85,7 @@ Types of the works outside the scope:
 SELECT w.type, count(*) AS works, count(m.ncs) AS scored
 FROM works w
 LEFT JOIN work_metrics m USING (work_id)
+WHERE w.in_selection
 GROUP BY w.type
 ORDER BY works DESC;
 ```
@@ -93,7 +94,8 @@ ORDER BY works DESC;
 -- Publications by year
 SELECT w.publication_year AS year, count(*) AS publications
 FROM works w
-WHERE w.type NOT IN ('dataset', 'software', 'peer-review', 'erratum', 'retraction',
+WHERE w.in_selection
+  AND w.type NOT IN ('dataset', 'software', 'peer-review', 'erratum', 'retraction',
                      'paratext', 'supplementary-materials', 'standard')
 GROUP BY w.publication_year
 ORDER BY year DESC;
@@ -105,11 +107,14 @@ A work with no type is left out of that count.
 -- Why papers are not scored
 SELECT reason, count(*) AS works
 FROM works, unnest(excluded_because) AS u(reason)
+WHERE in_selection
 GROUP BY reason
 ORDER BY works DESC;
 ```
 
 ## Rules that keep a query right
+
+{{selection_rule}}
 
 Every id is the number OAM stores. `https://openalex.org/W2741809807` is `2741809807`, `I5124864` is `5124864`, and the same for authors (`A`), sources (`S`), funders (`F`), topics (`T`) and awards (`G`). Join on those numbers.
 
@@ -190,6 +195,7 @@ SELECT
     avg(m.citation_normalized_percentile) AS percentile
 FROM works w
 LEFT JOIN work_metrics m USING (work_id)
+WHERE w.in_selection
 GROUP BY w.publication_year
 ORDER BY year DESC;
 ```
@@ -202,7 +208,7 @@ SELECT w.publication_year AS year, w.title, m.citations, m.ncs,
        m.is_in_top_10_percent AS top10
 FROM works w
 JOIN work_metrics m USING (work_id)
-WHERE m.ncs IS NOT NULL
+WHERE w.in_selection AND m.ncs IS NOT NULL
 ORDER BY m.citations DESC, w.work_id
 LIMIT 20;
 ```
@@ -293,6 +299,7 @@ WITH weights AS (
     FROM works w
     LEFT JOIN work_metrics m USING (work_id)
     LEFT JOIN work_collab c USING (work_id)
+    WHERE w.in_selection
 )
 SELECT
     weighted_avg(ncs, weight) AS mncs_frac,
@@ -361,6 +368,7 @@ SELECT
     count(*) FILTER (WHERE c.has_industry) AS industry
 FROM works w
 LEFT JOIN work_collab c USING (work_id)
+WHERE w.in_selection
 GROUP BY w.publication_year
 ORDER BY year DESC;
 ```
@@ -412,6 +420,7 @@ LEFT JOIN (
     FROM work_locations
     GROUP BY work_id
 ) l USING (work_id)
+WHERE w.in_selection
 GROUP BY w.publication_year
 ORDER BY year DESC;
 ```

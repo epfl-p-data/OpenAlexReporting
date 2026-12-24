@@ -74,8 +74,9 @@ def build(name=None, world="ids", details=True, refresh=False,
     refresh   ignore the cache and an existing database and build again.
     units, work_units
               two optional CSV files, given together: the organisation's units,
-              and which publication belongs to which. See ``oar.add_units``,
-              which adds them to a database that is already built.
+              and which publication belongs to which. A publication they
+              list that OpenAlex does not attribute to the selection is built
+              in full like the others, and flagged ``in_selection = false``.
     """
     if world not in ("ids", "all", None):
         raise ValueError("world must be 'ids', 'all' or None")
@@ -86,10 +87,8 @@ def build(name=None, world="ids", details=True, refresh=False,
     info = snapshot_info()
     _warn_if_stale(info["snapshot"])
     dest = config.DATA_DIR / _filename(name, selection, info["snapshot"])
-    if dest.is_file() and not refresh and _same(dest, selection, info, world, details):
+    if dest.is_file() and not refresh and _same(dest, selection, info, world, details, files):
         print(f"already built: {dest}")
-        if files is not None:
-            unit_files.attach_to(dest, files)
         from .doc import write_doc
         write_doc(dest)
         return dest
@@ -100,14 +99,21 @@ def build(name=None, world="ids", details=True, refresh=False,
     if not ids:
         raise RuntimeError("the selection matches no works in the OAM snapshot")
 
+    # Works the unit files list and OpenAlex gives to someone else, or to no one.
+    outside = []
+    if files is not None:
+        outside = unit_files.match(
+            files, ids, _table_glob("work_doi"), _table_glob("works_attrs"))
+        unit_files.report(files)
+
     stats = {"requests": 0, "fetched": 0, "cached": 0, "missing": 0, "refetched": 0}
     if details:
-        stats = fetch.fetch_works(ids, refresh=refresh)
+        stats = fetch.fetch_works(ids + outside, refresh=refresh)
 
     started = time.time()
-    path = _assemble(dest, ids, info, selection, name, world, details, stats)
+    path = _assemble(dest, ids, outside, files, info, selection, name, world, details, stats)
     if files is not None:
-        unit_files.attach_to(path, files)
+        unit_files.write_reports(path, files)
     _report(path, info["snapshot"])
     print(f"built in {time.time() - started:,.0f}s: {path}")
     from .doc import write_doc
@@ -176,13 +182,13 @@ def _oar_version():
     return oar.__version__
 
 
-def _same(dest, selection, info, world, details):
+def _same(dest, selection, info, world, details, files):
     con = None
     try:
         con = duckdb.connect(str(dest), read_only=True)
         row = con.execute("""
             SELECT selection, snapshot, scope_hash, world, details,
-                   citation_window, exclude_self_citations, oar_version
+                   citation_window, exclude_self_citations, oar_version, units_hash
             FROM build_info
         """).fetchone()
     except duckdb.Error:
@@ -204,10 +210,11 @@ def _same(dest, selection, info, world, details):
         and recorded == expected
         and bool(row[6]) == bool(info["exclude_self_citations"])
         and row[7] == _oar_version()
+        and row[8] == (None if files is None else files["hash"])
     )
 
 
-def _assemble(dest, ids, info, selection, name, world, details, stats):
+def _assemble(dest, ids, outside, files, info, selection, name, world, details, stats):
     dest.parent.mkdir(parents=True, exist_ok=True)
     partial = dest.with_name(dest.stem + ".partial.duckdb")
     for leftover in (partial, Path(str(partial) + ".wal")):
@@ -220,18 +227,20 @@ def _assemble(dest, ids, info, selection, name, world, details, stats):
     con.execute(f"SET temp_directory='{tmp.as_posix()}'")
     con.execute("SET preserve_insertion_order=false")
     try:
-        _entity_works(con, ids)
+        _entity_works(con, ids, outside)
         _copy_world(con, world)
         _cohort_stats(con)
         _entity_status(con)
         if details:
-            _load_api(con, ids)
+            _load_api(con, ids + outside)
         else:
             _empty_api(con)
         _works(con, details)
+        if files is not None:
+            unit_files.write(con, files)
         _collab_table(con)
         _citation_links(con, world)
-        _build_info(con, name, selection, info, world, details, stats)
+        _build_info(con, name, selection, info, world, details, stats, files)
         from .schema import apply_comments
         apply_comments(con)
         con.close()
@@ -242,10 +251,21 @@ def _assemble(dest, ids, info, selection, name, world, details, stats):
     return dest
 
 
-def _entity_works(con, ids):
+def _entity_works(con, ids, outside):
+    """entity_works is the selection. built_works adds the works the unit files
+    list outside it: every work that gets a full record."""
     frame = pd.DataFrame({"work_id": pd.Series(ids, dtype="int64")})
     con.register("ids_df", frame)
     con.execute("CREATE TABLE entity_works AS SELECT work_id::BIGINT AS work_id FROM ids_df")
+    con.unregister("ids_df")
+    frame = pd.DataFrame({"work_id": pd.Series(outside, dtype="int64")})
+    con.register("ids_df", frame)
+    con.execute("""
+        CREATE TEMP TABLE built_works AS
+        SELECT work_id FROM entity_works
+        UNION ALL
+        SELECT work_id::BIGINT FROM ids_df
+    """)
     con.unregister("ids_df")
 
 
@@ -264,7 +284,7 @@ def _copy_world(con, world):
                 CREATE TABLE {dest} AS
                 SELECT {keep} FROM (
                     SELECT s.* FROM read_parquet('{glob}') s
-                    SEMI JOIN entity_works e ON e.work_id = s.work_id
+                    SEMI JOIN built_works e ON e.work_id = s.work_id
                 )
             """)
         else:
@@ -410,6 +430,7 @@ def _works(con, details):
         CREATE TABLE works AS
         SELECT
             e.work_id,
+            sel.work_id IS NOT NULL AS in_selection,
             api.doi,
             api.title,
             api.abstract,
@@ -457,7 +478,8 @@ def _works(con, details):
             api.last_page,
             s.in_scope,
             coalesce(s.excluded_because, []::VARCHAR[]) AS excluded_because
-        FROM entity_works e
+        FROM built_works e
+        LEFT JOIN entity_works sel ON sel.work_id = e.work_id
         LEFT JOIN works_attrs a ON a.work_id = e.work_id
         LEFT JOIN api_works api ON api.work_id = e.work_id
         LEFT JOIN entity_status s ON s.work_id = e.work_id
@@ -560,7 +582,7 @@ def _entity_status(con):
                 lambda x: x IS NOT NULL
             ) AS excluded_because
         FROM read_parquet('{pattern}') s
-        SEMI JOIN entity_works e ON e.work_id = s.work_id
+        SEMI JOIN built_works e ON e.work_id = s.work_id
     """)
 
 
@@ -683,7 +705,7 @@ def _citing_context(con, attrs, institutions):
     """)
 
 
-def _build_info(con, name, selection, info, world, details, stats):
+def _build_info(con, name, selection, info, world, details, stats, files):
     changed = con.execute(
         "SELECT count(*) FROM works WHERE cohort_changed"
     ).fetchone()[0]
@@ -706,12 +728,13 @@ def _build_info(con, name, selection, info, world, details, stats):
             n_cached BIGINT, n_refetched BIGINT,
             n_cohort_changed BIGINT, n_missing BIGINT,
             oar_version VARCHAR, fetched_from TIMESTAMP,
-            fetched_to TIMESTAMP, n_citations_received BIGINT
+            fetched_to TIMESTAMP, n_citations_received BIGINT,
+            units_hash VARCHAR
         )
     """)
     con.execute(
         "INSERT INTO build_info VALUES "
-        "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             name, _canonical(selection), info["snapshot"], info["oam_version"],
             info["scope_hash"],
@@ -724,6 +747,7 @@ def _build_info(con, name, selection, info, world, details, stats):
             stats.get("cached", 0), stats.get("refetched", 0),
             changed, missing,
             _oar_version(), fetched_from, fetched_to, received,
+            None if files is None else files["hash"],
         ],
     )
 

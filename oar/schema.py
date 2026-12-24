@@ -37,6 +37,7 @@ TABLES = {
             "fetched_from": "Earliest API fetch time among the works.",
             "fetched_to": "Latest API fetch time among the works.",
             "n_citations_received": "Rows in citations_received.",
+            "units_hash": "Fingerprint of the two unit files the database was built with. Null when it was built without units. Other files rebuild it.",
         },
     ),
     "entity_works": _table(
@@ -46,11 +47,12 @@ TABLES = {
         {"work_id": "OpenAlex work id as a number. https://openalex.org/W2741809807 is 2741809807."},
     ),
     "works": _table(
-        "One row per work in the selection. The text comes from the API. The year, subfield and proceedings flag come from OAM, because those are what the score was computed from.",
+        "One row per work with a full record: every work of the selection, and, when unit files were given, the works they list that OpenAlex does not attribute to the selection, with in_selection false. The text comes from the API. The year, subfield and proceedings flag come from OAM, because those are what the score was computed from.",
         "work_id",
         "OAM works_attrs, the OpenAlex API, and OAM works_status.",
         {
             "work_id": "OpenAlex work id as a number.",
+            "in_selection": "True when the work is in the selection, which is what OpenAlex attributes to it. Always true unless unit files were given. False for a work the organisation's files list and OpenAlex gives to another institution, or to none. A figure about the selection filters on it.",
             "doi": "DOI without the resolver prefix, lowercased. Null when OpenAlex has none.",
             "title": "Title from the API.",
             "abstract": "Abstract rebuilt from the API inverted index.",
@@ -89,7 +91,7 @@ TABLES = {
         },
     ),
     "work_authors": _table(
-        "One row per authorship on a selected work.",
+        "One row per authorship on a work in works.",
         "work_id, author_position",
         "OpenAlex API.",
         {
@@ -117,7 +119,7 @@ TABLES = {
         },
     ),
     "work_locations": _table(
-        "One row per copy of a selected work: the version of record, a repository, and so on.",
+        "One row per copy of a work in works: the version of record, a repository, and so on.",
         "work_id plus the location",
         "OpenAlex API.",
         {
@@ -132,7 +134,7 @@ TABLES = {
         },
     ),
     "work_funders": _table(
-        "One row per funder of a selected work, from the API.",
+        "One row per funder of a work in works, from the API.",
         "work_id, funder_id",
         "OpenAlex API.",
         {
@@ -141,7 +143,7 @@ TABLES = {
         },
     ),
     "work_counts_by_year": _table(
-        "Citations a selected work received in each recent year, as the API reported them at fetch time.",
+        "Citations a work in works received in each recent year, as the API reported them at fetch time.",
         "work_id, year",
         "OpenAlex API.",
         {
@@ -151,7 +153,7 @@ TABLES = {
         },
     ),
     "work_topics": _table(
-        "Topics assigned to a selected work. A work has several, with scores.",
+        "Topics assigned to a work in works. A work has several, with scores.",
         "work_id, topic_id",
         "OpenAlex API.",
         {
@@ -166,7 +168,7 @@ TABLES = {
         },
     ),
     "work_keywords": _table(
-        "Keywords assigned to a selected work.",
+        "Keywords assigned to a work in works.",
         "work_id, keyword",
         "OpenAlex API.",
         {
@@ -176,7 +178,7 @@ TABLES = {
         },
     ),
     "work_sdgs": _table(
-        "UN Sustainable Development Goals assigned to a selected work.",
+        "UN Sustainable Development Goals assigned to a work in works.",
         "work_id, sdg_id",
         "OpenAlex API.",
         {
@@ -187,7 +189,7 @@ TABLES = {
         },
     ),
     "work_awards": _table(
-        "Grants and awards acknowledged on a selected work.",
+        "Grants and awards acknowledged on a work in works.",
         "work_id, award_id",
         "OpenAlex API.",
         {
@@ -393,26 +395,25 @@ TABLES = {
         },
     ),
     "work_units": _table(
-        "One row per work and unit, from the organisation's own files. This is a second definition of the organisation's output, beside the selection: it also holds works OpenAlex does not attribute to the selection, flagged in_selection = false, and it lacks the selected works the files do not list. A work of a lab is also a row for every unit above the lab, so the rows of one unit are its works with everything below it, each work once. A work can be in several units: never add up units. Present only when unit files were given.",
+        "One row per work and unit, from the organisation's own files. This is a second definition of the organisation's output, beside the selection: it holds works OpenAlex does not attribute to the selection, flagged in_selection = false, and it lacks the selected works the files do not list. A work of a lab is also a row for every unit above the lab, so the rows of one unit are its works with everything below it, each work once. A work can be in several units: never add up units. Present only when unit files were given.",
         "unit_id, work_id",
-        "The work-unit file, matched by OpenAlex id, then by DOI, and carried up dim_units.parent_id. When several works share a DOI, one is kept, a selected one and in scope if possible.",
+        "The work-unit file, matched to the snapshot by OpenAlex id, then by DOI, and carried up dim_units.parent_id. When several works share a DOI, one is kept, a selected one and in scope if possible.",
         {
             "unit_id": "Unit id. The name is dim_units.name.",
-            "work_id": "Work id. It joins to works only when in_selection is true, and to works_attrs, work_metrics, work_collab and work_institutions always.",
+            "work_id": "Work id. Every one has a row in works.",
             "is_direct": "True when the file gives the work to this unit itself. False when it comes only from a unit below.",
-            "in_selection": "True when OpenAlex attributes the work to the selection, so it is in works and entity_works. False for a work the files list and OpenAlex gives to another institution or to none: it has a year and a score, but no title or authors here.",
+            "in_selection": "The same as works.in_selection: true when OpenAlex attributes the work to the selection, false for a work only the organisation's files claim.",
         },
     ),
     "work_units_unmatched": _table(
-        "One row of the work-unit file that could not be used. Present only when unit files were given.",
+        "One row of the work-unit file that could not be used, because OpenAlex does not have the publication. Present only when unit files were given.",
         "none. A row can lack both identifiers",
         "The work-unit file.",
         {
             "unit_id": "Unit id.",
             "doi": "DOI from the file, without the resolver prefix, lowercased.",
             "openalex_id": "OpenAlex work id from the file, as a number.",
-            "reason": "not_in_openalex, no_identifier, not_found, or not_in_selection. The last one only in a database built with world=None, which cannot describe a work outside the selection.",
-            "work_id": "The OpenAlex work, for not_in_selection.",
+            "reason": "not_in_openalex when the snapshot has no work with that DOI or id. no_identifier when the row has neither.",
         },
     ),
 }

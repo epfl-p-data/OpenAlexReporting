@@ -9,10 +9,3 @@ def restore_data_dir():
     yield
     config.DATA_DIR = previous
 
-
-@pytest.fixture(autouse=True)
-def no_installed_oam(monkeypatch):
-    """Unit matching looks for an installed OAM dataset. Tests never read a real one."""
-    def missing():
-        raise RuntimeError("no OAM data")
-    monkeypatch.setattr("oar.units.snapshot_info", missing)

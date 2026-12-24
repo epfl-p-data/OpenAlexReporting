@@ -2,7 +2,8 @@
 
 Work 5 is in the selection but absent from the API. Work 9 and work 10 are in
 the world and not in the selection. Work 4 sits in a cohort too small to score.
-Institution 101 is a lab OpenAlex lists on its own.
+Institution 101 is a lab OpenAlex lists on its own. The DOI of work 3 is also
+on work 10, as OpenAlex sometimes has it.
 """
 
 import duckdb
@@ -99,6 +100,13 @@ def write_oam(root, with_edges=True):
                 (9, 1), (8, 1), (9, 2), (9, 3), (7, 3),
                 (9, 11), (40, 13), (50, 14), (9, 12)
             ) t(author_id, work_id)
+        """,
+        "work_doi": """
+            SELECT * FROM (VALUES
+                ('10.0000/w1', 1), ('10.0000/w2', 2), ('10.0000/w3', 3),
+                ('10.0000/w4', 4), ('10.0000/w9', 9), ('10.0000/w10', 10),
+                ('10.0000/w3', 10)
+            ) t(doi, work_id)
         """,
         "edges": """
             SELECT * FROM (VALUES

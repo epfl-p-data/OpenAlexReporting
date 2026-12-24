@@ -1,6 +1,6 @@
 # Units
 
-OpenAlex knows a university, and few of its schools, institutes or labs. If you know which publication belongs to which unit, give OAR two CSV files and the database gains that breakdown. Both files are optional. Without them the database and its guide are what they were.
+OpenAlex knows a university, and few of its schools, institutes or labs. If you know which publication belongs to which unit, give `oar.build` two CSV files and the database gains that breakdown. Both files are optional.
 
 ## The two files
 
@@ -39,52 +39,42 @@ https://doi.org/10.1234/XYZ.77,,ROBOT
 
 A publication of two units has two rows. A file may have both columns and fill either one on each row. Any other column, a title or your repository's record id, is ignored for matching and comes back in the report of unmatched rows. The separator is a comma, a semicolon or a tab.
 
-## Loading them
-
-With the build:
+## Building with them
 
 ```python
 oar.build(name="myuni", institution="I5124864",
           units="units.csv", work_units="work_units.csv")
 ```
 
-Or on a database that is already built, which takes about a minute and fetches nothing:
+The two files are part of the build, like the selection. A publication they list that OpenAlex does not attribute to the selection is added to the build and fetched from the API with the others, so it has its title, authors and funders. There is no way to add units to a database afterwards: build it again with the files. The API responses are cached, so the second build fetches only what is new.
 
-```python
-oar.add_units("output/myuni-2026-10-14.duckdb", "units.csv", "work_units.csv")
-```
-
-`oar.add_units` replaces the units the database had. Run it where the OAM snapshot is installed, so that DOIs outside the selection are found. Nothing else in the file changes. A rebuild, for a new snapshot or a new OAR version, starts from nothing: pass the two files to `oar.build` again, or call `oar.add_units` after it.
+The same call with the same two files returns the existing database. Other files, or no files, build it again.
 
 The files are checked before anything is built. The build stops, with the values at fault, when a `unit_id` is repeated or has no name, when a `parent_id` or a `unit_id` of `work_units.csv` is not a unit, when a unit is its own ancestor, or when an `openalex_id` is not a work id.
 
-## Two definitions of your output
+## Which definition to use
 
-With units, the database has two answers to "which works are ours", and they are not the same set.
+With units, the database holds two definitions of your output. They overlap, neither contains the other, and they give different totals. That is expected. Choose one before any figure, and say which.
 
-| | The selection | Your files |
+| The question is about | Use | In a query |
 |---|---|---|
-| Who decides | OpenAlex: the works whose affiliations it attributes to the selection | You: the works your files give to a unit |
-| Tables | `works`, `entity_works` | `work_units` |
-| What it misses | Works OpenAlex attributes to another institution, or to none | Works your files do not list, and works OpenAlex does not have |
+| The organisation as a whole, alone or beside another university, a country or the world | **The selection**: the works OpenAlex attributes to the organisation. It is the same method for every institution, so only this one can be compared | `works` with `WHERE in_selection`, or `entity_works` |
+| A school, an institute or a lab | **Your files**: every work they give to the unit, whether OpenAlex attributes it to the organisation or not | `work_units` for that unit, joined to `works` |
+| A unit set beside the organisation's total, or a share of that total | **Your files, within the selection**: the unit's works that OpenAlex also attributes to the organisation | `work_units` for that unit, with `AND in_selection` |
 
-A publication your files list is counted for its unit even when OpenAlex does not attribute it to the selection. It is flagged `in_selection = false` in `work_units`. Its year, type, open access, institutions and score come from the world tables. Its title, authors and funders are not in the database, because only the selection is fetched from the API.
+Why two:
 
-So a unit's figure and the selection's figure follow different definitions, and the totals differ. That is expected. What matters is to say which one a figure uses:
+- OpenAlex reads affiliations from the papers. It misses a paper that names the organisation in a way it does not recognise, and many records have no affiliation at all. Your files know better which papers are yours, so a unit's figure should not depend on those gaps.
+- Your files are not a list of everything the organisation published. They cover the years and the units your repository covers. So the works of all units together are not the organisation's total, and the selection stays the definition for the organisation as a whole.
+- No other institution was counted with your files. A comparison with a peer, a country or the world uses the selection on both sides.
 
-- A figure about the whole organisation uses the selection.
-- A figure about a unit uses your files, every work they list.
-- Add `AND in_selection` to a unit's query to keep only the works OpenAlex also attributes to the selection, for instance to set a unit beside the organisation's total.
+Never count the rows of `works` without one of these filters. That is both definitions merged, which nobody uses.
 
-The guide says this on its first page, gives the count of works under each definition, and shows one unit both ways.
-
-A database built with `world=None` holds nothing about a work outside the selection. There such a publication is reported and not counted.
+The guide written beside the database opens with the same table, counts the works under each definition, and shows one unit both ways. Every example in it about the selection filters on `in_selection`, so its figures are the same with or without units.
 
 ## How a publication is matched
 
-A row matches a work by its OpenAlex id, or else by its DOI, and a work of the selection first. OpenAlex sometimes has two works with one DOI, a stray copy of the same paper. The row then takes one of them, the one in OAM's scope if there is one, so the paper counts once.
-
-Finding a DOI outside the selection needs OpenAlex's full list of DOIs. The build has it. `oar.add_units` has it when the OAM snapshot the database was built from is still installed, or when the database was built with `world="all"`. Otherwise it warns, and those DOIs are reported as `not_found`.
+A row is matched to a work of the OpenAlex snapshot by its OpenAlex id, or else by its DOI. OpenAlex sometimes has two works with one DOI, a stray copy of the same paper. The row then takes one of them: a work of the selection first, then one in OAM's scope, so the paper counts once.
 
 Two CSV files are written beside the database, with the columns the rows came with and two more, `reason` and `found_openalex_id`:
 
@@ -96,8 +86,6 @@ Two CSV files are written beside the database, with the columns the rows came wi
 | `outside_selection` | In the first file. OpenAlex has the publication and records another affiliation on it, or none. It counts for its unit. |
 | `not_in_openalex` | The snapshot has no work with that DOI or id. |
 | `no_identifier` | The row has neither a DOI nor an OpenAlex id. |
-| `not_found` | No work of the selection has that DOI or id, and the rest of OpenAlex could not be checked. |
-| `not_in_selection` | Only with `world=None`: OpenAlex has the work outside the selection, and the database holds nothing about it. |
 
 ## A publication without a DOI
 
@@ -112,6 +100,9 @@ A row with neither identifier is not guessed from its title. It is reported as `
 | `dim_units` | The units, as the file gives them. |
 | `work_units` | One row per work and unit. A work of a lab is also a row of every unit above the lab, with `is_direct` false. `in_selection` is false for a work OpenAlex does not attribute to the selection. |
 | `work_units_unmatched` | The rows that could not be used. |
+| `works`, and the tables of authors, affiliations, locations, funders, topics, keywords, goals and awards | Also the works of the files outside the selection, with `works.in_selection` false. |
+
+`entity_works`, `citations_received` and `references_made` stay the selection's.
 
 The rows of one unit are its works with everything below it, each work once:
 
@@ -125,12 +116,11 @@ LEFT JOIN work_metrics m USING (work_id)
 WHERE wu.unit_id = 'MECH';
 ```
 
-A work can be in several units, so the figures of several units never add up. To take units together, filter them, then count `DISTINCT work_id`. Take the year from `works_attrs`, which has every work of `work_units`; `works` has only those of the selection.
+A work can be in several units, so the figures of several units never add up. To take units together, filter them, then count `DISTINCT work_id`.
 
-The guide of the database gains a Units section: the two definitions, how many rows matched, the rules above, and eight queries with their results, among them the works under each definition, every unit with its scores, one unit by year, and who OpenAlex attributes the outside works to.
+The guide gains a Units section: the two definitions, how many rows matched, the rules above, and nine queries with their results, among them the works under each definition, every unit with its scores, one unit by year, its most cited papers, and who OpenAlex attributes the outside works to.
 
 ## Reading the result
 
 - The breakdown is as complete as your files. A year your repository barely covers looks like a year with fewer papers.
-- The works of all units together are not the organisation's total under either definition.
 - With a few dozen papers, one highly cited paper moves an average. Take several years together and do not rank small units.

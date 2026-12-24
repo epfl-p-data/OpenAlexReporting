@@ -39,7 +39,7 @@ def examples(template=None, units=False):
 
     units  also return the examples of the Units section, which a guide has
            only when its database was given unit files.
-           Two of them name one unit, written ``{{unit_id}}``.
+           Some of them name one unit, written ``{{unit_id}}``.
     """
     text = TEMPLATE.read_text() if template is None else template
     if units:
@@ -107,39 +107,66 @@ def _units(con):
         return {
             "units": "",
             "units_inside": "",
-            "units_say": "",
+            "units_which": "",
             "units_assistant": "",
             "units_limit": "- A breakdown by school or lab. OpenAlex knows few sub-units of a university.",
+            "selection_rule": (
+                "The selection is the rows of `entity_works`, and the rows of `works` "
+                "with `in_selection`. In this file that is every row of `works`. The "
+                "examples filter on it all the same, so that they stay right in a "
+                "database built with unit files, which adds works from outside the "
+                "selection."
+            ),
         }
     n_units = con.execute("SELECT count(*) FROM dim_units").fetchone()[0]
+    n_outside = con.execute("SELECT count(*) FROM works WHERE NOT in_selection").fetchone()[0]
     return {
         "units": _fill(UNITS_TEMPLATE, {
             "n_units": f"{n_units:,}",
+            "n_outside": f"{n_outside:,}",
             "match_counts": _unit_matches(con),
             "unit_id": _example_unit(con).replace("'", "''"),
         }),
         "units_inside": (
             "- The organisation's own units, such as schools and labs, and the works "
-            "its files give to each. That list is a second definition of the "
-            "organisation's output: some of its works are not in the selection, and "
-            "many works of the selection are not in it. See [Units](#units).\n"
+            f"its files give to each. {n_outside:,} of those works are not in the "
+            "selection: OpenAlex attributes them to another institution, or to none. "
+            "They have their full record too, flagged `in_selection = false`.\n"
         ),
-        "units_say": (
-            "- Which definition of the organisation's output a figure uses: the "
-            "selection, which is what OpenAlex attributes to it, or the works its own "
-            "files list, in `work_units`. The two overlap and neither contains the "
-            "other. See [Units](#units).\n"
+        "units_which": _WHICH + "\n\n",
+        "units_assistant": (
+            " Before a figure about the organisation or one of its units, choose the "
+            "definition from \"Which definition to use\", and name it in the answer."
         ),
         "units_limit": (
             "- A unit beyond what the organisation's files list. A work they leave "
             "out belongs to no unit here. See [Units](#units)."
         ),
-        "units_assistant": (
-            " For a figure about a unit, or about the organisation as a whole, say "
-            "which definition it uses, the selection or the organisation's files, "
-            "and how many of its works are outside the selection."
+        "selection_rule": (
+            "The selection is the rows of `entity_works`, and the rows of `works` "
+            f"with `in_selection`. `works` also has {n_outside:,} rows with "
+            "`in_selection` false, the works the organisation's files list outside "
+            "the selection. A query about the selection filters on `in_selection`, "
+            "as the examples do. A query about a unit starts from `work_units`. The "
+            "tables of authors, affiliations, locations, funders, topics, keywords, "
+            "goals and awards cover every row of `works`: join `works` to filter them."
         ),
     }
+
+
+_WHICH = """### Which definition to use
+
+This database holds two definitions of the organisation's output. They overlap, neither contains the other, and they give different totals. Choose one before any figure, and say which.
+
+| The question is about | Use | In a query |
+|---|---|---|
+| The organisation as a whole, alone or beside another university, a country or the world | **The selection**: the works OpenAlex attributes to the organisation. It is the same method for every institution, so only this one can be compared | `works` with `WHERE in_selection`, or `entity_works` |
+| A school, an institute or a lab | **The organisation's files**: every work they give to the unit, whether OpenAlex attributes it to the organisation or not | `work_units` for that unit, joined to `works` |
+| A unit set beside the organisation's total, or a share of that total | **The files, within the selection**: the unit's works that OpenAlex also attributes to the organisation | `work_units` for that unit, with `AND in_selection` |
+
+- The files are not a list of everything the organisation published. They cover part of the selection, so the works of all units together are not the organisation's total under either definition.
+- Never count the rows of `works` without one of these filters. That is both definitions merged, which nobody uses.
+- [Units](#units) has the counts under each definition and the queries."""
 
 
 def _unit_matches(con):
@@ -365,6 +392,7 @@ def _scope_counts(con):
         SELECT count(*), count(*) FILTER (WHERE w.in_scope), count(m.ncs)
         FROM works w
         LEFT JOIN work_metrics m USING (work_id)
+        WHERE w.in_selection
     """).fetchone()
     rows = [
         ("All works", total),
@@ -382,6 +410,7 @@ def _scope_reasons(con):
                count(*) AS works,
                count(*) FILTER (WHERE len(excluded_because) = 1) AS alone
         FROM works, unnest(excluded_because) AS u(reason)
+        WHERE in_selection
         GROUP BY reason
         ORDER BY works DESC
     """).fetchall()
@@ -397,7 +426,7 @@ def _scope_types(con):
     rows = con.execute("""
         SELECT coalesce(type, 'unknown'), count(*)
         FROM works
-        WHERE NOT coalesce(in_scope, false)
+        WHERE in_selection AND NOT coalesce(in_scope, false)
         GROUP BY 1
         ORDER BY 2 DESC
     """).fetchall()

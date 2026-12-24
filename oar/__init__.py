@@ -16,7 +16,6 @@ from pathlib import Path
 from .build import build
 from .config import set_data_dir
 from .doc import doc
-from .units import add_units
 
 
 def _package_version():
@@ -32,7 +31,7 @@ def _package_version():
 
 __version__ = _package_version()
 
-__all__ = ["add_units", "build", "doc", "set_data_dir"]
+__all__ = ["build", "doc", "set_data_dir"]
 
 
 def __dir__():

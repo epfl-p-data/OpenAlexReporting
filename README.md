@@ -43,7 +43,7 @@ The same call works for an author, an ORCID, a country, a funder or a list of DO
 
 Two files with the same stem, for example `epfl-2026-10-14.duckdb` and `epfl-2026-10-14.md`.
 
-The database has two parts. The selection is this set of works, described by the API: title, abstract, authors, affiliations, funders, locations. The publication year, the subfield and the journal-or-conference flag come from the OAM snapshot, because those three are what a score was computed from. The world is every work's id, score and institutional affiliation, copied from OAM, about 8 GB. A comparison with another institution, a country or the world reads it. It holds ids and names. `world=None` keeps only the selection, and those comparisons then see only it.
+The database has two parts. The selection is this set of works, described by the API: title, abstract, authors, affiliations, funders, locations. Its rows in `works` have `in_selection` true, and the queries filter on it. The publication year, the subfield and the journal-or-conference flag come from the OAM snapshot, because those three are what a score was computed from. The world is every work's id, score and institutional affiliation, copied from OAM, about 8 GB. A comparison with another institution, a country or the world reads it. It holds ids and names. `world=None` keeps only the selection, and those comparisons then see only it.
 
 The guide opens with one page for the people who will read the numbers: what the file holds, how to use it with an AI assistant, and what to say when quoting a figure. The rest describes every table and column, explains which papers are scored, and gives the queries. The text is [`oar/doc_template.md`](oar/doc_template.md), the same for every database. The build fills in the numbers, runs each query and writes the first rows of its result. `oar.doc(path)` writes the guide again after the template changes.
 
@@ -51,19 +51,24 @@ The guide opens with one page for the people who will read the numbers: what the
 
 ## Schools, institutes and labs
 
-OpenAlex knows few units inside a university. If you know which publication belongs to which unit, two CSV files add that breakdown: `units.csv` lists the units and their hierarchy, and `work_units.csv` gives a DOI or an OpenAlex id for each publication of a unit.
+OpenAlex knows few units inside a university. If you know which publication belongs to which unit, two CSV files add that breakdown: `units.csv` lists the units and their hierarchy, and `work_units.csv` gives a DOI or an OpenAlex id for each publication of a unit. Both are optional.
 
 ```python
 oar.build(name="epfl", institution="I5124864",
           units="units.csv", work_units="work_units.csv")
-
-# or on a database that is already built, in about a minute
-oar.add_units("output/epfl-2026-10-14.duckdb", "units.csv", "work_units.csv")
 ```
 
 The database gains `dim_units` and `work_units`, and the guide a Units section with its own queries. A lab's works also count for the institute and the school above it, each work once.
 
-Your files are a second definition of your output, beside OpenAlex's. A publication they list counts for its unit even when OpenAlex does not attribute it to the institution; it is flagged `in_selection = false`, and listed in a CSV file. The guide counts the works under each definition and says which one each query uses. The publications OpenAlex does not have are written to another CSV file with the reason. Both files are optional: without them nothing changes. [Units](docs/units.md) has the columns and the rules.
+Your files are a second definition of your output, beside OpenAlex's. A publication they list is built in full and counts for its unit even when OpenAlex does not attribute it to the institution. It is flagged `in_selection = false`.
+
+| The question is about | Use |
+|---|---|
+| The institution as a whole, alone or compared | The selection: what OpenAlex attributes to it. `works` with `WHERE in_selection` |
+| A school, an institute or a lab | Your files: `work_units` for that unit |
+| A unit beside the institution's total | Your files, within the selection: `work_units` with `AND in_selection` |
+
+The guide opens with this table and every query in it says which definition it uses. [Units](docs/units.md) has the columns of the two files and the rules.
 
 ## A query
 
@@ -76,7 +81,7 @@ SELECT w.publication_year AS year,
        100 * avg(m.is_in_top_10_percent::INT) AS pp_top10
 FROM works w
 LEFT JOIN work_metrics m USING (work_id)
-WHERE w.publication_year BETWEEN 2021 AND 2024
+WHERE w.in_selection AND w.publication_year BETWEEN 2021 AND 2024
 GROUP BY w.publication_year
 ORDER BY year;
 ```
@@ -88,7 +93,7 @@ ORDER BY year;
 | 2023 | 4,470 | 1.74 | 20.25 |
 | 2024 | 4,457 | 1.83 | 21.11 |
 
-`count(ncs)` is the scored papers. `mncs` is the mean of OAM's normalised citation score, and the world average is 1. `pp_top10` is the share OAM flagged in the top 10% of their cohort. The guide has the same figures together with collaboration, open access, a peer, a country and the world.
+`in_selection` keeps the works OpenAlex attributes to the selection, which is every work unless the database was built with unit files. `count(ncs)` is the scored papers. `mncs` is the mean of OAM's normalised citation score, and the world average is 1. `pp_top10` is the share OAM flagged in the top 10% of their cohort. The guide has the same figures together with collaboration, open access, a peer, a country and the world.
 
 ## An example
 

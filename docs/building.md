@@ -1,6 +1,6 @@
 # Building
 
-`oar.build` reads the OAM dataset and, unless `details=False`, the OpenAlex API. It writes one DuckDB file. The build is idempotent: the same selection, snapshot and options return the existing file. `refresh=True` fetches again and writes the file again.
+`oar.build` reads the OAM dataset and, unless `details=False`, the OpenAlex API. It writes one DuckDB file. The build is idempotent: the same selection, snapshot, options and unit files return the existing file. `refresh=True` fetches again and writes the file again.
 
 ```python
 oar.build(name="epfl", institution="I5124864")
@@ -9,7 +9,7 @@ oar.build(country="CH", year=(2020, 2024), details=False)
 oar.build(doi=["10.1038/nature12373", "10.1126/science.1244693"])
 ```
 
-`units=` and `work_units=` add the organisation's own schools, institutes and labs from two CSV files. They are optional and described in [Units](units.md).
+`units=` and `work_units=` add the organisation's own schools, institutes and labs from two CSV files. They are optional and described in [Units](units.md), which also says which of the two definitions of the output a figure should use.
 
 The selection is passed through to `oam.resolve`. Arguments are combined with AND. An institution includes the works of its sub-units, because that is how OAM resolves `institution=`.
 
@@ -19,7 +19,9 @@ The selection is passed through to `oam.resolve`. Arguments are combined with AN
 
 2. **Work set.** `oam.resolve(**selection)`. A work that is not in the snapshot is not in the database, even if the API has it.
 
-3. **API.** Works are requested by id, 100 at a time:
+3. **Units.** Only when `units=` and `work_units=` are given. The two files are read and checked before step 1, so a wrong file stops the build before it starts. Here each publication is matched to a work of the snapshot, by OpenAlex id or by DOI. A matched work that is not in the work set is added to everything below: it is fetched, described and scored like the others, and `works.in_selection` is false for it. `entity_works` and the citation links stay the selection's. The rows outside the selection go to `<stem>-units-outside.csv`, and the rows OpenAlex has no work for to `<stem>-units-unmatched.csv`.
+
+4. **API.** Works are requested by id, 100 at a time:
 
    `https://api.openalex.org/works?filter=openalex:W1|W2|...&per-page=100`
 
@@ -29,15 +31,13 @@ The selection is passed through to `oam.resolve`. Arguments are combined with AN
 
    The list answers a merged work under the id OpenAlex kept. Those ids are fetched one by one and stored under the snapshot's id, so the scores still join. `_oar_canonical_id` in the cache records the id they were merged into. A work that is gone stays `api_status = 'missing'`.
 
-4. **Cohort.** For each work the publication year, the subfield and the proceedings flag are compared with OAM, null-safe. The stored values are OAM's. The API values go in `api_publication_year`, `api_subfield` and `api_is_proceedings`. A difference sets `cohort_changed`. The work type is not compared: OpenAlex reclassifies articles as reviews often enough that the comparison would be noise. A work the API no longer has is kept, with `api_status = 'missing'`, and its open-access status falls back to OAM.
+5. **Cohort.** For each work the publication year, the subfield and the proceedings flag are compared with OAM, null-safe. The stored values are OAM's. The API values go in `api_publication_year`, `api_subfield` and `api_is_proceedings`. A difference sets `cohort_changed`. The work type is not compared: OpenAlex reclassifies articles as reviews often enough that the comparison would be noise. A work the API no longer has is kept, with `api_status = 'missing'`, and its open-access status falls back to OAM.
 
-5. **Scores.** `ncs`, the percentile and the top-10% and top-1% flags are set to NULL where the cohort has fewer than 500 works. `citations` stays. Cohort statistics (the mean and the thresholds) are computed from the full `work_metrics` table. `works_status` records why a selected work is outside the scope.
+6. **Scores.** `ncs`, the percentile and the top-10% and top-1% flags are set to NULL where the cohort has fewer than 500 works. `citations` stays. Cohort statistics (the mean and the thresholds) are computed from the full `work_metrics` table. `works_status` records why a selected work is outside the scope.
 
-6. **Citation links.** The build requires OAM's edge list and stops before fetching anything when it is missing. `oam.download(edges=True)` installs it, from the `edges-<snapshot>.tar` published beside the main archive (OAM 0.5 or newer). The default Zenodo download does not, and a half-copied file does not count. The build keeps the links that touch the selection. A citing work counts only when it is in scope and not an xpack record, which is when OAM lets it count. An author self-citation is two works that share an author.
+7. **Citation links.** The build requires OAM's edge list and stops before fetching anything when it is missing. `oam.download(edges=True)` installs it, from the `edges-<snapshot>.tar` published beside the main archive (OAM 0.5 or newer). The default Zenodo download does not, and a half-copied file does not count. The build keeps the links that touch the selection. A citing work counts only when it is in scope and not an xpack record, which is when OAM lets it count. An author self-citation is two works that share an author.
 
-7. **File.** Entity tables, the copied world tables and `build_info`. The file is written under a temporary name and renamed when the load has finished. A markdown file with the same stem is written beside it, generated from the finished file: every example query is run and its first rows are written under it. `oar.doc(path)` writes that file again.
-
-8. **Units.** Only when `units=` and `work_units=` are given. The two files are read and checked before step 1, so a wrong file stops the build before it starts. Here their publications are matched to OpenAlex works, of the selection first, and `dim_units`, `work_units` and `work_units_unmatched` are written. A publication OpenAlex does not attribute to the selection is kept and flagged, unless `world=None`. Those rows go to `<stem>-units-outside.csv`, and the rows that could not be used to `<stem>-units-unmatched.csv`.
+8. **File.** Entity tables, the copied world tables and `build_info`. The file is written under a temporary name and renamed when the load has finished. A markdown file with the same stem is written beside it, generated from the finished file: every example query is run and its first rows are written under it. `oar.doc(path)` writes that file again.
 
 9. **Report.** Works resolved, works scored (`count(ncs)`), the share whose cohort changed, the share missing from the API, the number of API requests, and how many citations were received.
 
@@ -61,4 +61,4 @@ From a checkout of this repository the default directory is `./output`. Anywhere
 
 ## What the database remembers
 
-`build_info` holds the selection, the snapshot date, the OAM version, the OAR version, the scope hash, the citation window, whether self-citations were excluded, the API fetch window, and the counts from the report. A file built by another OAR version is rebuilt. A query does not take a citation window: the scores are whatever OAM was built with, which by default is every citation up to the snapshot, self-citations included.
+`build_info` holds the selection, a fingerprint of the unit files, the snapshot date, the OAM version, the OAR version, the scope hash, the citation window, whether self-citations were excluded, the API fetch window, and the counts from the report. A file built by another OAR version is rebuilt. A query does not take a citation window: the scores are whatever OAM was built with, which by default is every citation up to the snapshot, self-citations included.
