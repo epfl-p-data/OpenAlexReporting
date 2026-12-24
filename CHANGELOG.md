@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+The guide is clearer on the points that led to a wrong query. It says which of three counts "papers" can mean, how to search a name that is recorded in another language, that one funder can be several rows, that authors without an id must be filtered out before grouping, and how to check the DuckDB version. With units, it says that a unit named after the organisation is not its total, that a level does not cover every work, and in which year the files start.
+
+New examples: "Which count of papers, by year", "Compare universities over several years", "Find an author", "Find a funder", "Works of a funder", and "Levels of units" with units. "Compare with a peer, a country and the world" covers 2020 to 2024 and gains `publications`. "Works with a unit, by year" leaves out the years without any.
+
 ## 0.3.0
 
 `oar.build(units=..., work_units=...)` adds an organisation's own units, such as schools, institutes and labs, from two optional CSV files: the units with their hierarchy, and the DOI or OpenAlex id of each publication of a unit. The database gains `dim_units`, `work_units` and `work_units_unmatched`. A work of a lab is also a row of every unit above it, flagged `is_direct = false`, so a unit's total is one filter and counts each work once.

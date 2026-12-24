@@ -125,6 +125,7 @@ def _units(con):
             "n_units": f"{n_units:,}",
             "n_outside": f"{n_outside:,}",
             "match_counts": _unit_matches(con),
+            "coverage": _unit_coverage(con),
             "unit_id": _example_unit(con).replace("'", "''"),
         }),
         "units_inside": (
@@ -180,6 +181,27 @@ def _unit_matches(con):
     rows += [(f"`{reason}`", _pct(n, total), f"{publications:,}" if publications else "—")
              for reason, n, publications in reasons]
     return _table(("Rows of the file", "Count", "Distinct publications"), rows)
+
+
+def _unit_coverage(con):
+    """The year the files really start. A repository often holds a few stray older works."""
+    rows = con.execute("""
+        SELECT w.publication_year, count(DISTINCT w.work_id)
+        FROM work_units wu
+        JOIN works w USING (work_id)
+        WHERE w.publication_year IS NOT NULL
+        GROUP BY 1
+        ORDER BY 1
+    """).fetchall()
+    if not rows:
+        return "The files give no work with a year."
+    enough = max(n for _year, n in rows) / 4
+    start = next(year for year, n in rows if n >= enough)
+    before = sum(n for year, n in rows if year < start)
+    text = f"The files start in {start}"
+    if before:
+        text += f": they hold only {before:,} works from all the years before"
+    return text + ". A figure about a unit starts there."
 
 
 def _example_unit(con):

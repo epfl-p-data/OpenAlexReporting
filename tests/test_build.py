@@ -51,6 +51,19 @@ def test_build_cohort_rule_and_examples(tmp_path, monkeypatch):
 
     impact = {row["year"]: row for row in _rows(con, "Impact by year")}
     assert sorted(impact) == [2020, 2021]
+    counts = {row["year"]: row for row in _rows(con, "Which count of papers, by year")}
+    # The API no longer has work 5, so it has no type and is not a publication.
+    assert (counts[2020]["works"], counts[2020]["publications"], counts[2020]["scored"]) == (4, 3, 3)
+    peers = {row["name"]: row for row in _rows(
+        con, "Compare universities over several years", "35440088", "200")}
+    assert (peers["ETH Zurich"]["papers"], peers["ETH Zurich"]["scored"]) == (2, 2)
+    assert (peers["selection"]["papers"], peers["selection"]["scored"]) == (5, 3)
+    ada = _rows(con, "Find an author", "Smith", "Ada")
+    assert [(row["author_id"], row["main_institution"], row["works"]) for row in ada] == [(9, "EPFL", 4)]
+    funder = _rows(con, "Find a funder", "European Research Council", "snsf")
+    assert [(row["funder_id"], row["works"]) for row in funder] == [(1, 4)]
+    assert _rows(con, "Works of a funder", "European Research Council", "snsf") == [
+        {"works": 4, "scored": 3}]
     assert impact[2020]["papers"] == 4
     assert impact[2021]["papers"] == 1
     assert impact[2020]["scored"] == 3

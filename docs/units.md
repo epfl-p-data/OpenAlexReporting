@@ -118,7 +118,7 @@ WHERE wu.unit_id = 'MECH';
 
 A work can be in several units, so the figures of several units never add up. To take units together, filter them, then count `DISTINCT work_id`.
 
-The guide gains a Units section: the two definitions, how many rows matched, the rules above, and nine queries with their results, among them the works under each definition, every unit with its scores, one unit by year, its most cited papers, and who OpenAlex attributes the outside works to.
+The guide gains a Units section: the two definitions, how many rows matched, the rules above, and ten queries with their results, among them the works under each definition, every unit with its scores, one unit by year, its most cited papers, and who OpenAlex attributes the outside works to.
 
 ## Reading the result
 

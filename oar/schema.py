@@ -97,7 +97,7 @@ TABLES = {
         {
             "work_id": "Work id.",
             "author_position": "1 for the first author in the API list, then 2, 3, and so on.",
-            "author_id": "OpenAlex author id as a number. Null when the authorship has no author id.",
+            "author_id": "OpenAlex author id as a number. Null when the authorship has no author id: filter those out before grouping by author.",
             "author_name": "Author display name.",
             "raw_author_name": "Author name as it appeared on the paper.",
             "orcid": "ORCID without the URL, lowercased.",

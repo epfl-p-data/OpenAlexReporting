@@ -9,6 +9,7 @@ import pytest
 
 import oar
 from oar import fetch, units
+from oar.doc import _unit_coverage
 
 from tests.fixture import api_work, cache_entity, write_oam
 from tests.test_build import _patch
@@ -161,6 +162,10 @@ def test_build_with_units(tmp_path, monkeypatch):
     coverage = {row["year"]: row for row in _example(con, "Works with a unit, by year")}
     assert (coverage[2020]["works"], coverage[2020]["with_unit"]) == (4, 4)
     assert coverage[2021]["with_unit"] == 1
+    levels = {row["level"]: row for row in _example(con, "Levels of units")}
+    assert (levels["lab"]["units"], levels["lab"]["without_parent"], levels["lab"]["works"]) == (2, 0, 6)
+    assert levels["lab"]["pct_of_files"] == pytest.approx(600 / 7)
+    assert (levels[None]["without_parent"], levels[None]["works"]) == (1, 1)
     by_unit = {row["unit_id"]: row for row in _example(con, "Unmatched publications by unit")}
     assert (by_unit["L1"]["matched"], by_unit["L1"]["outside_selection"],
             by_unit["L1"]["unmatched"]) == (3, 1, 1)
@@ -182,6 +187,7 @@ def test_build_with_units(tmp_path, monkeypatch):
     assert "EPFL (I100), OpenAlex snapshot 2026-10-14: 5 works, 3 of them scored." in text
     assert "`works` also has 2 rows with `in_selection` false" in text
     assert "WHERE wu.unit_id = 'S1'" in text
+    assert "- The files start in 2020. A figure about a unit starts there." in text
     assert "A breakdown by school or lab" not in text
     assert "| Matched to a work OpenAlex does not attribute to the selection | 2 (" in text
     assert "{{" not in text
@@ -265,3 +271,15 @@ def test_one_file_alone_is_refused(tmp_path):
     files = _files(tmp_path)
     with pytest.raises(ValueError, match="go together"):
         oar.build(name="epfl", institution="I100", units=files["units"])
+
+
+def test_the_guide_says_in_which_year_the_files_start():
+    con = duckdb.connect()
+    con.execute("CREATE TABLE works (work_id BIGINT, publication_year INTEGER)")
+    con.execute("CREATE TABLE work_units (unit_id VARCHAR, work_id BIGINT)")
+    assert _unit_coverage(con) == "The files give no work with a year."
+    con.execute("INSERT INTO works SELECT i, CASE WHEN i < 3 THEN 1998 ELSE 2016 + i % 2 END FROM range(100) t(i)")
+    # A work of two units counts once.
+    con.execute("INSERT INTO work_units SELECT u, work_id FROM works, (VALUES ('A'), ('B')) t(u)")
+    assert _unit_coverage(con).startswith(
+        "The files start in 2016: they hold only 3 works from all the years before.")

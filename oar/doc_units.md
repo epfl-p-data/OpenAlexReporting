@@ -30,8 +30,10 @@ The unmatched rows are in `work_units_unmatched`, and in no figure.
 
 - The rows of one unit in `work_units` are its works with everything below it, each work once. A work of a lab is also a row of its institute and of its school, with `is_direct` false. Filter on `is_direct` for the works the file gives to the unit itself.
 - A work can be in several units. Never add up the figures of several units: filter the units first, then count `DISTINCT work_id`.
-- A unit with no `parent_id` belongs to nothing above it, so its works are missing from every larger unit.
-- Check "Works with a unit, by year" before choosing a period. A year the files barely cover is not a year with fewer papers.
+- A unit with no `parent_id` belongs to nothing above it, so its works are missing from every larger unit. All the schools together are therefore not all the works of the files: "Levels of units" gives the share each level covers.
+- A unit can bear the name of the organisation itself. It holds the works the files give to it and to the units below it, and nothing more. The organisation's total is the selection, never a unit.
+- Names and levels are the files' own words, in the organisation's language, or in several. Look at "Levels of units", then list the names of a level with `SELECT unit_id, name FROM dim_units WHERE level = '...'`, and filter on `unit_id`. Labs are often known by the name of a person, which the files may not have.
+- {{coverage}} Check "Works with a unit, by year" before choosing a period. A year the files barely cover is not a year with fewer papers.
 - Give the number of scored papers beside every score. With a few dozen papers, one highly cited paper moves the average: take several years together, and do not rank small units.
 - Any example of this guide becomes a unit's when `work_units` replaces the `in_selection` filter: join `work_units wu USING (work_id)` and filter `wu.unit_id`.
 
@@ -53,6 +55,23 @@ LEFT JOIN (SELECT DISTINCT work_id FROM work_units) u USING (work_id)
 LEFT JOIN work_metrics m USING (work_id)
 GROUP BY ALL
 ORDER BY in_selection DESC, in_files DESC;
+```
+
+The kinds of unit, as the files name them. `without_parent` is how many of the units have nothing above them. `works` counts each work once, and `pct_of_files` is its share of all the works of the files.
+
+```sql
+-- Levels of units
+SELECT
+    u.level,
+    count(DISTINCT u.unit_id) AS units,
+    count(DISTINCT u.unit_id) FILTER (WHERE u.parent_id IS NULL) AS without_parent,
+    count(DISTINCT wu.work_id) AS works,
+    100.0 * count(DISTINCT wu.work_id)
+        / (SELECT count(DISTINCT work_id) FROM work_units) AS pct_of_files
+FROM dim_units u
+LEFT JOIN work_units wu USING (unit_id)
+GROUP BY u.level
+ORDER BY works DESC, u.level;
 ```
 
 Every unit, with everything below it and every work its files list. `outside_selection` is how many of those works OpenAlex does not attribute to the selection. Add `WHERE u.level = '...'` to keep one level.
@@ -165,7 +184,7 @@ GROUP BY ALL
 ORDER BY works DESC, openalex_institution;
 ```
 
-How much of the selection the files cover.
+How much of the selection the files cover. A year with no work of the files is left out.
 
 ```sql
 -- Works with a unit, by year
@@ -178,6 +197,7 @@ FROM works w
 LEFT JOIN (SELECT DISTINCT work_id FROM work_units) u USING (work_id)
 WHERE w.in_selection
 GROUP BY w.publication_year
+HAVING count(u.work_id) > 0
 ORDER BY year DESC;
 ```
 

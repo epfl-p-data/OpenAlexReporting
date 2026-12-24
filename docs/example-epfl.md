@@ -15,14 +15,15 @@ What is inside:
 How to use it:
 
 - With an AI assistant: give it this file and access to the database, and ask in plain words. Ask it to show the query it ran.
-- Without one: open the database with DuckDB 2.0 or newer, read-only, with `duckdb -readonly epfl-2026-10-14.duckdb`, and start from one of the [examples](#examples). Each is followed by its result on this file. Nothing else is needed: no OAR, no OAM, no network.
+- Without one: open the database read-only, with `duckdb -readonly epfl-2026-10-14.duckdb`, and start from one of the [examples](#examples). Each is followed by its result on this file. Nothing else is needed: no OAR, no OAM, no network.
+- Both ways need DuckDB 2.0 or newer. `duckdb --version` gives the version of the command line, and `python -c "import duckdb; print(duckdb.__version__)"` the one of Python; they are separate installs. An older one stops with "Trying to read a database file with version number …": the file is fine, upgrade DuckDB with `pip install -U duckdb` or from [duckdb.org](https://duckdb.org/install).
 - Before trusting an answer, check one number against those results, for instance the top-10% share of a year in "Impact by year".
 
 Say these when you quote a number:
 
-- Which works it covers. OpenAlex counts datasets, software, preprints, peer reviews and errata as works; "Publications by year" leaves most of them out. A preprint and the article it became are often two works.
+- Which works it covers. "Papers" can mean three different counts, see [Which count of papers](#which-count-of-papers). OpenAlex counts datasets, software, preprints, peer reviews and errata as works; "Publications by year" leaves most of them out. A preprint and the article it became are often two works.
 - Impact covers scored papers only, 65% of the selection. A paper outside OAM's scope, or in a cohort of fewer than 500 papers, has no score. Unscored is not the same as not research: many are real papers with incomplete metadata or a venue outside OAM's list, so report the scored share as coverage, not as quality.
-- The newest year is partial: its papers have had less time to be cited.
+- The newest year, the one of the snapshot, is partial: it is not over, and its papers have had less time to be cited. "Last year" is the last complete year. A later year is a mistake in the OpenAlex record.
 - The top 10% compares a paper with papers of the same year, subfield and kind of venue, journal or conference. InCites also splits by document type, so the two numbers differ. Every paper tied at the threshold counts, so the world share is a little above 10%.
 - The percentile runs from 0 to 1, with 1 the most cited. InCites reads it the other way round.
 - Collaboration counts the institutions OpenAlex lists on a paper. A lab and its university count as two.
@@ -35,7 +36,7 @@ What it cannot answer:
 - Titles or authors of other universities' papers, and citations between them.
 - Another citation window or self-citation rule. OAM counted every citation up to the snapshot, with author self-citations included in the scores.
 
-For an AI assistant answering from this file: show the SQL you ran and its result. Say which works a figure covers, all works, a list of types, or scored papers only, and name the snapshot. Start from the closest example and keep its rules. The sections below are the reference: where the data comes from, how papers are scored, the rules a query follows, the examples, and every table.
+For an AI assistant answering from this file: show the SQL you ran and its result. Say which works a figure covers, all works, a list of types, or scored papers only, and name the snapshot. When a question says papers or publications, choose the count from "Which count of papers". Start from the closest example and keep its rules. The sections below are the reference: where the data comes from, how papers are scored, the rules a query follows, the examples, and every table.
 
 ## Where the data comes from
 
@@ -224,6 +225,29 @@ A cohort is publication year, subfield and `is_proceedings`. Join `cohort_stats`
 
 The scores are stored, not recomputed: a query cannot change the citation window or the self-citation rule. The author lists of citing papers are not stored either; `citations_received.is_author_self_citation` was computed at build time.
 
+### Which count of papers
+
+One set of works gives three counts, and they are far apart. "Which count of papers, by year" shows them side by side.
+
+| The question | Count | In a query |
+|---|---|---|
+| How many publications, how many papers | Publications: every type but datasets, software, peer reviews and the like | The filter on `works.type` of "Publications by year" |
+| A share of all output: open access, collaboration, funders, topics | Every work, as the examples do, or publications. Say which | `count(*)`, with or without that filter |
+| Anything about citations or impact | Scored papers | `count(ncs)` |
+
+For another university, a country or the world, the same filter goes on `works_attrs.work_type`. That is the type in the snapshot and `works.type` is the API's, so the selection's count moves a little between the two. In a comparison, read every side from `works_attrs`.
+
+### Searching by name
+
+- Look a name up first, then filter on its id. An institution, a funder or a unit may be recorded in its own language or under its full name, and an acronym often finds nothing. No row means the name is written another way, not that the answer is zero: try a shorter part of it, or the other language. `strip_accents(display_name) ILIKE '%...%'` ignores accents.
+- One funder can be several rows of `dim_funders`, for instance one per programme. Take every id that belongs to it, then count `DISTINCT work_id`, as "Works of a funder" does. Adding up the rows counts a paper twice.
+
+### Authors
+
+- `work_authors.author_id` is NULL on some authorships. `GROUP BY author_id` puts all of them in one group, which looks like one very productive person. Filter `author_id IS NOT NULL` first.
+- `work_authors` lists every author of a work, co-authors from elsewhere included. For the authors of one institution, join `work_author_institutions` on both `work_id` and `author_position`, and filter its `institution_id`.
+- Group by `author_id`, not by name: one person's name is spelled in several ways. OpenAlex can still give one person two ids, or two people one. Check the ids with "Find an author" before a figure about a person, and do not rank people with it.
+
 ## Examples
 
 A query about this selection should reproduce these. Full counting gives every paper weight 1. Where a result is long, the first 12 rows are shown.
@@ -231,6 +255,7 @@ A query about this selection should reproduce these. Full counting gives every p
 | Question | Example | Column |
 |---|---|---|
 | Number of publications | Publications by year | `publications` |
+| Works, publications and scored papers | Which count of papers, by year | those columns |
 | Times cited | Times cited | `citations`, the snapshot count |
 | Times cited without self-citations | Times cited | `without_author_self`, `without_institutional_self` |
 | Cited by who | Who cites the selection | `country_code`. Group by `display_name` for institutions |
@@ -250,8 +275,38 @@ A query about this selection should reproduce these. Full counting gives every p
 | Open access | Open access by year | `gold` includes diamond. `bronze` is free to read. `green` is the exclusive status |
 | Journal impact factors | | Not computed |
 | World, a country, a peer | Compare with a peer, a country and the world | one line of `sets` each |
+| Several universities, one figure each | Compare universities over several years | one row each |
+| A person | Find an author | `author_id`, to use in the next query |
+| A funder | Find a funder, Works of a funder | `works` |
 
 Fractional counting gives a shared paper a weight of one over its number of institutions. That example has the fractional scores and the fractional collaboration shares.
+
+The three counts of [Which count of papers](#which-count-of-papers). Replace the years.
+
+```sql
+-- Which count of papers, by year
+SELECT
+    w.publication_year AS year,
+    count(*) AS works,
+    count(*) FILTER (WHERE w.type NOT IN ('dataset', 'software', 'peer-review', 'erratum',
+                                          'retraction', 'paratext',
+                                          'supplementary-materials', 'standard')) AS publications,
+    count(m.ncs) AS scored
+FROM works w
+LEFT JOIN work_metrics m USING (work_id)
+WHERE w.in_selection AND w.publication_year BETWEEN 2020 AND 2025
+GROUP BY w.publication_year
+ORDER BY year DESC;
+```
+
+| year | works | publications | scored |
+|---:|---:|---:|---:|
+| 2025 | 8,026 | 6,975 | 4,131 |
+| 2024 | 7,982 | 6,882 | 4,457 |
+| 2023 | 7,763 | 6,594 | 4,470 |
+| 2022 | 6,992 | 6,148 | 4,349 |
+| 2021 | 7,118 | 6,173 | 4,498 |
+| 2020 | 6,620 | 6,017 | 4,433 |
 
 Scored papers, their citations, the mean normalised citation score and the top shares, by year. Averages skip a paper with no score, so the citation and impact columns cover scored papers only. `papers` counts every work.
 
@@ -329,7 +384,7 @@ LIMIT 20;
 
 first 12 of 20 rows
 
-Look up an institution id here, then paste the number into the comparison.
+Look up an institution id here, then paste the number into the comparison. A university often has several rows, its hospital or a lab among them: take the one of type `education` with the plain name.
 
 ```sql
 -- Find an institution
@@ -357,7 +412,7 @@ LIMIT 20;
 
 first 12 of 18 rows
 
-The selection, one peer, one country and the world. `papers` counts every work and `scored` is `count(ncs)`. Add a line to `sets` for another peer. Replace the institution id and the country code; the id is a number, as in the example above. The world is every work, so it is counted from `works_attrs` and `work_metrics` directly.
+The selection, one peer, one country and the world, by year. `papers` counts every work, `publications` leaves out the types "Publications by year" leaves out, and `scored` is `count(ncs)`. Add a line to `sets` for another peer. Replace the years, the institution id and the country code; the id is a number, as in the example above. The world is every work, so it is counted from `works_attrs` and `work_metrics` directly.
 
 ```sql
 -- Compare with a peer, a country and the world
@@ -374,7 +429,12 @@ WITH sets AS (
     WHERE di.country_code = 'CH' AND wi.is_direct
 ),
 world_papers AS (
-    SELECT publication_year, count(*) AS papers
+    SELECT
+        publication_year,
+        count(*) AS papers,
+        count(*) FILTER (WHERE work_type NOT IN ('dataset', 'software', 'peer-review', 'erratum',
+                                               'retraction', 'paratext',
+                                               'supplementary-materials', 'standard')) AS publications
     FROM works_attrs
     GROUP BY publication_year
 ),
@@ -392,6 +452,9 @@ SELECT
     a.publication_year AS year,
     s.name,
     count(*) AS papers,
+    count(*) FILTER (WHERE a.work_type NOT IN ('dataset', 'software', 'peer-review', 'erratum',
+                                               'retraction', 'paratext',
+                                               'supplementary-materials', 'standard')) AS publications,
     count(m.ncs) AS scored,
     sum(m.citations) FILTER (WHERE m.ncs IS NOT NULL) AS citations,
     avg(m.ncs) AS mncs,
@@ -399,37 +462,78 @@ SELECT
 FROM sets s
 JOIN works_attrs a USING (work_id)
 LEFT JOIN work_metrics m USING (work_id)
+WHERE a.publication_year BETWEEN 2020 AND 2024
 GROUP BY ALL
 UNION ALL
 SELECT
     p.publication_year,
     'world',
     p.papers,
+    p.publications,
     coalesce(s.scored, 0),
     s.citations,
     s.mncs,
     s.pp_top10
 FROM world_papers p
 LEFT JOIN world_scores s USING (publication_year)
+WHERE p.publication_year BETWEEN 2020 AND 2024
 ORDER BY year DESC, name;
 ```
 
-| year | name | papers | scored | citations | mncs | pp_top10 |
-|---:|---|---:|---:|---|---|---|
-| 2050 | world | 15 | 0 | — | — | — |
-| 2048 | world | 4 | 0 | — | — | — |
-| 2047 | world | 1 | 0 | — | — | — |
-| 2046 | world | 1 | 0 | — | — | — |
-| 2045 | world | 7 | 0 | — | — | — |
-| 2044 | world | 2 | 0 | — | — | — |
-| 2043 | world | 4 | 0 | — | — | — |
-| 2042 | world | 6 | 0 | — | — | — |
-| 2041 | world | 3 | 0 | — | — | — |
-| 2040 | world | 5 | 0 | — | — | — |
-| 2039 | world | 6 | 0 | — | — | — |
-| 2038 | world | 2 | 0 | — | — | — |
+| year | name | papers | publications | scored | citations | mncs | pp_top10 |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 2024 | ETH Zurich | 15,052 | 13,186 | 8,223 | 109,706 | 2.05 | 24.43 |
+| 2024 | Switzerland | 93,351 | 84,675 | 47,819 | 535,923 | 1.73 | 19.57 |
+| 2024 | selection | 7,982 | 6,915 | 4,457 | 58,542 | 1.83 | 21.11 |
+| 2024 | world | 26,822,976 | 13,220,256 | 3,299,088 | 23,303,402 | 1.00 | 10.80 |
+| 2023 | ETH Zurich | 14,703 | 12,880 | 8,373 | 169,751 | 2.06 | 24.89 |
+| 2023 | Switzerland | 95,306 | 86,472 | 47,650 | 809,619 | 1.72 | 19.45 |
+| 2023 | selection | 7,763 | 6,602 | 4,470 | 85,462 | 1.74 | 20.25 |
+| 2023 | world | 20,072,344 | 17,300,801 | 3,135,104 | 33,280,047 | 1.00 | 10.57 |
+| 2022 | ETH Zurich | 14,058 | 12,490 | 8,469 | 233,609 | 2.05 | 23.51 |
+| 2022 | Switzerland | 89,324 | 81,990 | 48,403 | 1,104,278 | 1.73 | 19.06 |
+| 2022 | selection | 6,992 | 6,156 | 4,349 | 120,403 | 1.89 | 20.74 |
+| 2022 | world | 14,893,971 | 11,364,852 | 3,102,817 | 43,596,858 | 1.00 | 10.37 |
 
-first 12 of 1,054 rows
+first 12 of 20 rows
+
+Several universities over a period, one row each. Replace the ids and the years. The peers here are ETH Zurich, the Massachusetts Institute of Technology and Delft University of Technology. `pp_top10_frac` gives a shared paper a weight of one over its number of institutions, which is the fairer figure between universities that collaborate more or less.
+
+```sql
+-- Compare universities over several years
+WITH sets AS (
+    SELECT 'selection' AS name, work_id FROM entity_works
+    UNION ALL
+    SELECT DISTINCT di.display_name, wi.work_id
+    FROM work_institutions wi
+    JOIN dim_institutions di USING (institution_id)
+    WHERE wi.institution_id IN (35440088, 63966007, 98358874)
+)
+SELECT
+    s.name,
+    count(*) AS papers,
+    count(*) FILTER (WHERE a.work_type NOT IN ('dataset', 'software', 'peer-review', 'erratum',
+                                               'retraction', 'paratext',
+                                               'supplementary-materials', 'standard')) AS publications,
+    count(m.ncs) AS scored,
+    avg(m.ncs) AS mncs,
+    100 * avg(m.is_in_top_10_percent::INT) AS pp_top10,
+    100 * weighted_avg(m.is_in_top_10_percent::INT,
+                       1.0 / m.institutions_distinct_count) AS pp_top10_frac
+FROM sets s
+JOIN works_attrs a USING (work_id)
+LEFT JOIN work_metrics m USING (work_id)
+WHERE a.publication_year BETWEEN 2020 AND 2024
+GROUP BY s.name
+ORDER BY pp_top10 DESC, s.name;
+```
+
+| name | papers | publications | scored | mncs | pp_top10 | pp_top10_frac |
+|---|---:|---:|---:|---:|---:|---:|
+| Massachusetts Institute of Technology | 79,964 | 72,258 | 47,323 | 2.43 | 27.06 | 21.87 |
+| ETH Zurich | 71,019 | 63,049 | 42,049 | 2.07 | 24.21 | 21.69 |
+| selection | 36,475 | 31,866 | 22,207 | 1.84 | 20.74 | 17.59 |
+| Delft University of Technology | 43,509 | 40,150 | 28,439 | 1.47 | 17.24 | 15.08 |
 
 A paper with four institutions counts as a quarter. The weight is `1 / institutions_distinct_count`, and for a work with no score it falls back to one over `work_collab.n_inst`. Impact averages still skip unscored papers. The collaboration shares use every paper.
 
@@ -601,6 +705,83 @@ LIMIT 20;
 | University of Oxford | GB | 2,625 | 2,512 |
 
 first 12 of 20 rows
+
+Look up a person, then use the `author_id` in the next query. `main_institution` is the affiliation most frequent on these works, and tells two people of the same name apart. Several rows with the same name and institution can be one person with several ids: take them together, and count `DISTINCT work_id`.
+
+```sql
+-- Find an author
+SELECT
+    a.author_id,
+    mode(a.author_name) AS author_name,
+    mode(di.display_name) AS main_institution,
+    count(DISTINCT a.work_id) AS works,
+    min(w.publication_year) AS first_year,
+    max(w.publication_year) AS last_year
+FROM work_authors a
+JOIN works w USING (work_id)
+LEFT JOIN work_author_institutions i
+    ON i.work_id = a.work_id AND i.author_position = a.author_position
+LEFT JOIN dim_institutions di USING (institution_id)
+WHERE w.in_selection
+  AND a.author_id IS NOT NULL
+  AND a.author_name ILIKE '%Smith%'
+GROUP BY a.author_id
+ORDER BY works DESC, a.author_id
+LIMIT 20;
+```
+
+| author_id | author_name | main_institution | works | first_year | last_year |
+|---:|---|---|---:|---:|---:|
+| 5057736043 | Eluned Anne Smith | Rutherford Appleton Laboratory | 732 | 2011 | 2026 |
+| 5038941957 | M. Smith | Imperial College London | 563 | 2012 | 2026 |
+| 5107868905 | J. Smith | University of Cambridge | 283 | 2013 | 2019 |
+| 5045818893 | Ian F. C. Smith | École Polytechnique Fédérale de Lausanne | 266 | 1983 | 2026 |
+| 5051432569 | K. Smith | Los Alamos National Laboratory | 191 | 2023 | 2026 |
+| 5151729272 | Caleb Smith | University of Kansas | 146 | 2021 | 2026 |
+| 5048399081 | W. H. Smith | University of Wisconsin–Madison | 127 | 2012 | 2026 |
+| 5107886681 | N. A. Smith | University of Liverpool | 126 | 2009 | 2018 |
+| 5107876242 | I. T. Smith | University of Edinburgh | 97 | 2015 | 2020 |
+| 5107898370 | I. T. Smith | University of Edinburgh | 95 | 2015 | 2020 |
+| 5042550505 | Nicholas Smith | Fermi National Accelerator Laboratory | 94 | 2022 | 2026 |
+| 5112045985 | N. A. Smith | University of Liverpool | 81 | 2008 | 2015 |
+
+first 12 of 20 rows
+
+The rows of `dim_funders` whose name matches, with the works of the selection each one funds. Several rows can be the same funder.
+
+```sql
+-- Find a funder
+SELECT f.funder_id, f.display_name, f.country_code, count(*) AS works
+FROM work_funders wf
+JOIN works w USING (work_id)
+JOIN dim_funders f USING (funder_id)
+WHERE w.in_selection AND f.display_name ILIKE '%European Research Council%'
+GROUP BY ALL
+ORDER BY works DESC, f.funder_id;
+```
+
+| funder_id | display_name | country_code | works |
+|---:|---|---|---:|
+| 4320338335 | H2020 European Research Council | — | 2,677 |
+| 4320334678 | European Research Council | — | 2,014 |
+| 4320338352 | FP7 Ideas: European Research Council | — | 1,080 |
+| 4320338453 | HORIZON EUROPE European Research Council | — | 210 |
+
+Those rows as one funder. A paper that names two of them counts once, so this is less than their sum. Without the filter on `in_selection` it would also count works outside the selection.
+
+```sql
+-- Works of a funder
+SELECT count(DISTINCT w.work_id) AS works, count(DISTINCT m.work_id) AS scored
+FROM work_funders wf
+JOIN works w USING (work_id)
+JOIN dim_funders f USING (funder_id)
+LEFT JOIN work_metrics m ON m.work_id = w.work_id AND m.ncs IS NOT NULL
+WHERE w.in_selection AND f.display_name ILIKE '%European Research Council%';
+```
+
+| works | scored |
+|---:|---:|
+| 5,446 | 4,571 |
 
 Open access by the exclusive status, so gold, hybrid, green, bronze and closed add up to `papers`. Gold includes diamond. Bronze is what OpenAlex calls free to read. The repository columns are a second reading: a repository copy, whatever other status the paper has, split by the version of that copy.
 
@@ -854,7 +1035,7 @@ Key: work_id, author_position. Source: OpenAlex API.. Rows: 2,634,246.
 |---|---|
 | `work_id` | Work id. |
 | `author_position` | 1 for the first author in the API list, then 2, 3, and so on. |
-| `author_id` | OpenAlex author id as a number. Null when the authorship has no author id. |
+| `author_id` | OpenAlex author id as a number. Null when the authorship has no author id: filter those out before grouping by author. |
 | `author_name` | Author display name. |
 | `raw_author_name` | Author name as it appeared on the paper. |
 | `orcid` | ORCID without the URL, lowercased. |
