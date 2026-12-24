@@ -754,9 +754,10 @@ def _build_info(con, name, selection, info, world, details, stats, files):
 
 def _report(path, snapshot):
     con = duckdb.connect(str(path), read_only=True)
-    resolved, scored, changed, missing, requests, links = con.execute("""
+    resolved, described, scored, changed, missing, requests, links = con.execute("""
         SELECT
             (SELECT count(*) FROM entity_works),
+            (SELECT count(*) FROM works),
             (SELECT count(m.ncs) FROM entity_works e
              LEFT JOIN work_metrics m ON m.work_id = e.work_id),
             (SELECT count(*) FROM works WHERE cohort_changed),
@@ -766,8 +767,10 @@ def _report(path, snapshot):
     """).fetchone()
     print(f"works resolved: {resolved:,}")
     print(f"works scored: {scored:,}")
-    print(f"{_share(changed, resolved)} changed cohort since the snapshot of {snapshot}")
-    print(f"{_share(missing, resolved)} missing from the OpenAlex API")
+    if described > resolved:
+        print(f"works outside the selection, from the unit files: {described - resolved:,}")
+    print(f"{_share(changed, described)} changed cohort since the snapshot of {snapshot}")
+    print(f"{_share(missing, described)} missing from the OpenAlex API")
     print(f"API requests: {requests:,}")
     print(f"citations received: {links:,}")
     print(f"database: {path} ({path.stat().st_size / 1e9:.2f} GB)")
