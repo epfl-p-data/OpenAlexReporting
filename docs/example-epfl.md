@@ -39,7 +39,7 @@ For an AI assistant answering from this file: show the SQL you ran and its resul
 
 ## Where the data comes from
 
-The scores, the work set and the world tables come from [OAM](https://github.com/epfl-p-data/OpenAlexImpactMetrics) 0.2.0, OpenAlex snapshot 2026-10-14.
+The scores, the work set and the world tables come from [OAM](https://github.com/epfl-p-data/OpenAlexImpactMetrics) 0.4.0, OpenAlex snapshot 2026-10-14.
 OAM compares each in-scope paper with papers of the same subfield, the same publication year and the same kind of venue, journal or conference, and stores the normalised citation score and the top-10% and top-1% flags. OAM covers peer-reviewed research, about 13% of OpenAlex, which is why scored papers are fewer than all papers.
 
 Titles, abstracts, author names, affiliations, topics, keywords, sustainable-development goals, awards and open-access locations come from the OpenAlex API, fetched between 2026-11-03 13:10:46 and 2026-11-03 13:35:13.
@@ -52,7 +52,7 @@ Citation links are included: 5,046,441 citations of the selection, in `citations
 
 ## Which papers are here, and which are scored
 
-The selection is every work OpenAlex attributes to it in the snapshot, whatever its type: articles, but also preprints, datasets, software, book chapters, peer reviews and errata. Each has one row in `works` and in `entity_works`, with its metadata, authors, affiliations, funders, open access and the API citation count.
+The selection is every work OpenAlex attributes to it in the snapshot, whatever its type: articles, but also preprints, datasets, software, book chapters, peer reviews and errata. Each has one row in `entity_works` and one in `works` with `in_selection` true, with its metadata, authors, affiliations, funders, open access and the API citation count.
 
 OAM scores a work only when it passes all of its scope rules. A work that fails one has no row in `work_metrics`, so every score is NULL after a `LEFT JOIN`. `works.in_scope` says whether it passed, and `works.excluded_because` lists the rules it failed, empty when it passed:
 
@@ -124,6 +124,7 @@ Types of the works outside the scope:
 SELECT w.type, count(*) AS works, count(m.ncs) AS scored
 FROM works w
 LEFT JOIN work_metrics m USING (work_id)
+WHERE w.in_selection
 GROUP BY w.type
 ORDER BY works DESC;
 ```
@@ -149,7 +150,8 @@ first 12 of 25 rows
 -- Publications by year
 SELECT w.publication_year AS year, count(*) AS publications
 FROM works w
-WHERE w.type NOT IN ('dataset', 'software', 'peer-review', 'erratum', 'retraction',
+WHERE w.in_selection
+  AND w.type NOT IN ('dataset', 'software', 'peer-review', 'erratum', 'retraction',
                      'paratext', 'supplementary-materials', 'standard')
 GROUP BY w.publication_year
 ORDER BY year DESC;
@@ -178,6 +180,7 @@ A work with no type is left out of that count.
 -- Why papers are not scored
 SELECT reason, count(*) AS works
 FROM works, unnest(excluded_because) AS u(reason)
+WHERE in_selection
 GROUP BY reason
 ORDER BY works DESC;
 ```
@@ -192,6 +195,8 @@ ORDER BY works DESC;
 | retracted | 40 |
 
 ## Rules that keep a query right
+
+The selection is the rows of `entity_works`, and the rows of `works` with `in_selection`. In this file that is every row of `works`. The examples filter on it all the same, so that they stay right in a database built with unit files, which adds works from outside the selection.
 
 Every id is the number OAM stores. `https://openalex.org/W2741809807` is `2741809807`, `I5124864` is `5124864`, and the same for authors (`A`), sources (`S`), funders (`F`), topics (`T`) and awards (`G`). Join on those numbers.
 
@@ -272,6 +277,7 @@ SELECT
     avg(m.citation_normalized_percentile) AS percentile
 FROM works w
 LEFT JOIN work_metrics m USING (work_id)
+WHERE w.in_selection
 GROUP BY w.publication_year
 ORDER BY year DESC;
 ```
@@ -301,7 +307,7 @@ SELECT w.publication_year AS year, w.title, m.citations, m.ncs,
        m.is_in_top_10_percent AS top10
 FROM works w
 JOIN work_metrics m USING (work_id)
-WHERE m.ncs IS NOT NULL
+WHERE w.in_selection AND m.ncs IS NOT NULL
 ORDER BY m.citations DESC, w.work_id
 LIMIT 20;
 ```
@@ -443,6 +449,7 @@ WITH weights AS (
     FROM works w
     LEFT JOIN work_metrics m USING (work_id)
     LEFT JOIN work_collab c USING (work_id)
+    WHERE w.in_selection
 )
 SELECT
     weighted_avg(ncs, weight) AS mncs_frac,
@@ -536,6 +543,7 @@ SELECT
     count(*) FILTER (WHERE c.has_industry) AS industry
 FROM works w
 LEFT JOIN work_collab c USING (work_id)
+WHERE w.in_selection
 GROUP BY w.publication_year
 ORDER BY year DESC;
 ```
@@ -621,6 +629,7 @@ LEFT JOIN (
     FROM work_locations
     GROUP BY work_id
 ) l USING (work_id)
+WHERE w.in_selection
 GROUP BY w.publication_year
 ORDER BY year DESC;
 ```
@@ -780,6 +789,7 @@ Key: one row. Source: Written by oar.build.. Rows: 1.
 | `fetched_from` | Earliest API fetch time among the works. |
 | `fetched_to` | Latest API fetch time among the works. |
 | `n_citations_received` | Rows in citations_received. |
+| `units_hash` | Fingerprint of the two unit files the database was built with. Null when it was built without units. Other files rebuild it. |
 
 ### entity_works
 
@@ -792,12 +802,13 @@ Key: work_id. Source: OAM, via oam.resolve.. Rows: 148,555.
 
 ### works
 
-One row per work in the selection. The text comes from the API. The year, subfield and proceedings flag come from OAM, because those are what the score was computed from.
+One row per work with a full record: every work of the selection, and, when unit files were given, the works they list that OpenAlex does not attribute to the selection, with in_selection false. The text comes from the API. The year, subfield and proceedings flag come from OAM, because those are what the score was computed from.
 Key: work_id. Source: OAM works_attrs, the OpenAlex API, and OAM works_status.. Rows: 148,555.
 
 | Column | Meaning |
 |---|---|
 | `work_id` | OpenAlex work id as a number. |
+| `in_selection` | True when the work is in the selection, which is what OpenAlex attributes to it. Always true unless unit files were given. False for a work the organisation's files list and OpenAlex gives to another institution, or to none. A figure about the selection filters on it. |
 | `doi` | DOI without the resolver prefix, lowercased. Null when OpenAlex has none. |
 | `title` | Title from the API. |
 | `abstract` | Abstract rebuilt from the API inverted index. |
@@ -836,7 +847,7 @@ Key: work_id. Source: OAM works_attrs, the OpenAlex API, and OAM works_status.. 
 
 ### work_authors
 
-One row per authorship on a selected work.
+One row per authorship on a work in works.
 Key: work_id, author_position. Source: OpenAlex API.. Rows: 2,634,246.
 
 | Column | Meaning |
@@ -866,7 +877,7 @@ Key: work_id, author_position, institution_id. Source: OpenAlex API.. Rows: 3,59
 
 ### work_locations
 
-One row per copy of a selected work: the version of record, a repository, and so on.
+One row per copy of a work in works: the version of record, a repository, and so on.
 Key: work_id plus the location. Source: OpenAlex API.. Rows: 669,632.
 
 | Column | Meaning |
@@ -882,7 +893,7 @@ Key: work_id plus the location. Source: OpenAlex API.. Rows: 669,632.
 
 ### work_funders
 
-One row per funder of a selected work, from the API.
+One row per funder of a work in works, from the API.
 Key: work_id, funder_id. Source: OpenAlex API.. Rows: 238,339.
 
 | Column | Meaning |
@@ -892,7 +903,7 @@ Key: work_id, funder_id. Source: OpenAlex API.. Rows: 238,339.
 
 ### work_counts_by_year
 
-Citations a selected work received in each recent year, as the API reported them at fetch time.
+Citations a work in works received in each recent year, as the API reported them at fetch time.
 Key: work_id, year. Source: OpenAlex API.. Rows: 698,944.
 
 | Column | Meaning |
@@ -903,7 +914,7 @@ Key: work_id, year. Source: OpenAlex API.. Rows: 698,944.
 
 ### work_topics
 
-Topics assigned to a selected work. A work has several, with scores.
+Topics assigned to a work in works. A work has several, with scores.
 Key: work_id, topic_id. Source: OpenAlex API.. Rows: 440,415.
 
 | Column | Meaning |
@@ -919,7 +930,7 @@ Key: work_id, topic_id. Source: OpenAlex API.. Rows: 440,415.
 
 ### work_keywords
 
-Keywords assigned to a selected work.
+Keywords assigned to a work in works.
 Key: work_id, keyword. Source: OpenAlex API.. Rows: 1,090,346.
 
 | Column | Meaning |
@@ -930,7 +941,7 @@ Key: work_id, keyword. Source: OpenAlex API.. Rows: 1,090,346.
 
 ### work_sdgs
 
-UN Sustainable Development Goals assigned to a selected work.
+UN Sustainable Development Goals assigned to a work in works.
 Key: work_id, sdg_id. Source: OpenAlex API.. Rows: 49,985.
 
 | Column | Meaning |
@@ -942,7 +953,7 @@ Key: work_id, sdg_id. Source: OpenAlex API.. Rows: 49,985.
 
 ### work_awards
 
-Grants and awards acknowledged on a selected work.
+Grants and awards acknowledged on a work in works.
 Key: work_id, award_id. Source: OpenAlex API.. Rows: 229,968.
 
 | Column | Meaning |
